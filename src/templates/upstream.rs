@@ -57,9 +57,14 @@ pub(super) fn list(resolved: &ResolvedProfile) -> Result<Vec<UpstreamModel>> {
         // `--standalone`, or the listing attaches to (or starts) opencode's
         // shared background service, which carries some other client's env.
         AgentProvider::OpenCode => Ok(parse_opencode(&run(&command, &["models", "--standalone"])?)),
-        AgentProvider::Amp | AgentProvider::Antigravity => {
-            unreachable!("guarded by capabilities().lists_models")
+        // The account lives in the profile's args (`--gemini_dir`), so they
+        // lead; the same argv check as a launch keeps a prompt flag out.
+        AgentProvider::Antigravity => {
+            crate::spawn::providers::refuse_driving_args(provider, &command.args)?;
+            let args: Vec<&str> = command.args.iter().map(String::as_str).chain(["models"]).collect();
+            Ok(parse_agy(&run(&command, &args)?))
         }
+        AgentProvider::Amp => unreachable!("guarded by capabilities().lists_models"),
     }
 }
 
@@ -124,6 +129,21 @@ fn parse_codex(listing: &Value) -> Result<Vec<UpstreamModel>> {
             })
         })
         .collect())
+}
+
+/// `agy models`: `<id>\t<label>` per line. Effort is part of the id
+/// (`gemini-4-neon-high`), so there are no separate effort levels.
+fn parse_agy(listing: &str) -> Vec<UpstreamModel> {
+    listing
+        .lines()
+        .filter_map(|line| line.split('\t').next())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| UpstreamModel {
+            id: id.to_string(),
+            efforts: Vec::new(),
+        })
+        .collect()
 }
 
 /// `opencode models`: one `provider/model` per line, no effort levels.
@@ -244,6 +264,14 @@ mod tests {
 
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["kilic/kilic.dev/cheap", "ollama/qwen3"]);
+    }
+
+    #[test]
+    fn parses_agy_tsv() {
+        let models = parse_agy("gemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-medium\tClaude Opus 5.5\n\n");
+
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["gemini-4-neon-high", "claude-opus-5-5-medium"]);
     }
 
     #[test]

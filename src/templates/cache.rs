@@ -1,7 +1,7 @@
 //! The per-account model listing cache under `paths::cache_dir()/models`.
 //!
-//! Keyed by the vendor, its command and the RAW values of the env vars
-//! that pick an account, read from the profile's own config rather than
+//! Keyed by the vendor, its command and args, and the RAW values of the
+//! env vars that pick an account, read from the profile's own config rather than
 //! the process env — so the launcher, completion and the harness sidecar,
 //! which see different process envs, all address the same file.
 
@@ -72,6 +72,11 @@ pub(super) fn key(resolved: &ResolvedProfile) -> String {
     hasher.update(resolved.agent.provider.wire_id());
     hasher.update([0]);
     hasher.update(&resolved.agent.command);
+    // agy picks its account by flag (`--gemini_dir`), not env.
+    for arg in &resolved.agent.args {
+        hasher.update([0]);
+        hasher.update(arg);
+    }
     for name in ACCOUNT_ENV {
         if let Some(value) = resolved.agent.env.get(name) {
             hasher.update([0]);
@@ -134,5 +139,8 @@ mod tests {
         assert_eq!(key(&base), key(&noisy));
         assert_ne!(key(&base), key(&other_account));
         assert_ne!(key(&base), key(&resolved(AgentProvider::Codex)));
+        let mut other_dir = base.clone();
+        other_dir.agent.args = vec!["--gemini_dir".into(), "~/.gemini-laravel".into()];
+        assert_ne!(key(&base), key(&other_dir));
     }
 }

@@ -169,11 +169,12 @@ impl AgentProvider {
                 lists_models: false,
             },
             // Google's consumer terms forbid a tool driving `agy` or `agy`
-            // driving an orchestrator (antigravity-cli#1493).
+            // driving an orchestrator (antigravity-cli#1493). `agy models`
+            // sends no prompt and opens no session, so listing stays allowed.
             Self::Antigravity => ProviderCapabilities {
                 driven: false,
                 holds_harness: false,
-                lists_models: false,
+                lists_models: true,
             },
         }
     }
@@ -342,8 +343,8 @@ mod tests {
     /// Pin the seeded `[[agents]]` registry shape. If the seeded
     /// entries drift — wrong provider name, missing id, non-native
     /// command — this fires before a spawn `exec`s the wrong binary.
-    /// agy may only be started for a person: never driven, never handed
-    /// the harness, never listed for templates.
+    /// agy may only be started for a person: never driven and never
+    /// handed the harness.
     #[test]
     fn antigravity_is_the_one_provider_that_may_not_be_driven() {
         let undriven: Vec<AgentProvider> = [
@@ -358,7 +359,7 @@ mod tests {
         .collect();
         assert_eq!(undriven, [AgentProvider::Antigravity]);
         let agy = AgentProvider::Antigravity.capabilities();
-        assert!(!agy.holds_harness && !agy.lists_models);
+        assert!(!agy.holds_harness);
     }
 
     /// `templates::expand` `.expect()`s this leaf.
