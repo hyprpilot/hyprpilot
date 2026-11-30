@@ -364,8 +364,13 @@ because it runs vendors.
   with the `CLAUDE_CONFIG_DIR=<dir> claude` bootstrap); codex runs
   `debug models` and keeps `visibility == "list"`; opencode runs
   `models --standalone` (without it, it attaches to the shared service
-  carrying another client's env). amp is refused (its model is not
-  projected). Each run is bounded at 30 s with pipes drained on threads.
+  carrying another client's env); antigravity runs `agy <profile args>
+  models` (its account is `--gemini_dir` in args, so args lead and also
+  feed the cache key) and reads the TSV id column — effort is part of
+  the id, so no effort levels. agy is `!driven` but `lists_models`: a
+  listing sends no prompt and opens no session, and the profile's args
+  pass the same `refuse_driving_args` check as a launch. amp is refused
+  (its model is not projected). Each run is bounded at 30 s with pipes drained on threads.
 - `template.filters` is an ordered list of `TemplateFilter`, an internally
   tagged enum (`type` required) so new filter kinds slot in without a
   shape change. `rename { from, to }` is the only kind: regex
@@ -1554,7 +1559,7 @@ no prompt flag falls through to the picker.
   `provider == Antigravity` match: `spawn::prepare` refuses a prompt, a
   piped stdin and a harness origin when `!driven`, folds
   `[mcp.harness] enabled = false` when `!holds_harness`, `list_profiles`
-  hides `!driven` profiles, and templates refuse `!lists_models` (amp too).
+  hides `!driven` profiles, and templates refuse `!lists_models` (amp).
   The one vendor-specific piece is argv: `refuse_driving_args` dispatches
   to agy's `refuse_programmatic`, which refuses any argv that hands agy a prompt or a
   scripted mode — `p`/`print`/`prompt`/`i`/`prompt-interactive` and the
@@ -1565,8 +1570,7 @@ no prompt flag falls through to the picker.
   escape hatch would otherwise hand agy the pipe; `!holds_harness` is what
   keeps an agy session from becoming an orchestrator. `bare_command`
   (`hyprpilot run`) skips the builder, so it calls `refuse_driving_args`
-  itself. Templates refuse agy because listing would run `agy` from a
-  tool. The
+  itself. The
   `--add-dir` workspace is readable by the agent, bearer tokens
   included — documented in `docs/config/mcp.md`.
 

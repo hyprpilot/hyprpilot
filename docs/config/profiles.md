@@ -215,13 +215,14 @@ profiles:
 
 ### Where the models come from
 
-| Vendor        | Source                                                                                                                                                         | Effort levels                |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `claude-code` | Claude Code's own catalog, `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (`~/.claude` when unset), `main` section only — the current model of each family | `runtime.effort_levels`      |
-| `codex`       | `codex debug models`, models marked `visibility: list`                                                                                                         | `supported_reasoning_levels` |
-| `opencode`    | `opencode models --standalone`, one `provider/model` per line                                                                                                  | none                         |
+| Vendor        | Source                                                                                                                                                         | Effort levels                                           |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `claude-code` | Claude Code's own catalog, `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (`~/.claude` when unset), `main` section only — the current model of each family | `runtime.effort_levels`                                 |
+| `codex`       | `codex debug models`, models marked `visibility: list`                                                                                                         | `supported_reasoning_levels`                            |
+| `opencode`    | `opencode models --standalone`, one `provider/model` per line                                                                                                  | none                                                    |
+| `antigravity` | `agy <profile args> models`, the id column; the profile's args (its `--gemini_dir`) pick the account                                                           | none — effort is part of each id (`gemini-4-neon-high`) |
 
-Claude Code writes its catalog only after that account has run `claude` once, so a fresh account needs one `CLAUDE_CONFIG_DIR=<dir> claude` first; the catalog is Claude Code's internal format, so a change to it fails the sync rather than guessing. Codex without a login lists its bundled models and exits successfully — run `hyprpilot profiles --sync` after `codex login`. `amp` templates are refused: hyprpilot does not project `model` for amp. `antigravity` templates are refused too, because listing its models would mean hyprpilot running `agy` itself.
+Claude Code writes its catalog only after that account has run `claude` once, so a fresh account needs one `CLAUDE_CONFIG_DIR=<dir> claude` first; the catalog is Claude Code's internal format, so a change to it fails the sync rather than guessing. Codex without a login lists its bundled models and exits successfully — run `hyprpilot profiles --sync` after `codex login`. `amp` templates are refused: hyprpilot does not project `model` for amp. Listing antigravity runs `agy models`, which sends no prompt and opens no session; the profile's args pass the same check as a launch, so a template cannot carry `-p`.
 
 ### Sync and cache
 
