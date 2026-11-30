@@ -21,6 +21,21 @@ pub(crate) struct UpstreamModel {
     pub id: String,
     #[serde(default)]
     pub efforts: Vec<String>,
+    /// Claude's model family (`opus`), which names the model the way its
+    /// aliases do; other vendors report none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+}
+
+impl UpstreamModel {
+    /// The id after its last `/`: `kilic/kilic.dev/cheap` names `cheap`.
+    pub(crate) fn name(&self) -> &str {
+        self.id.rsplit('/').next().unwrap_or(&self.id)
+    }
+
+    pub(crate) fn family(&self) -> &str {
+        self.family.as_deref().unwrap_or_else(|| self.name())
+    }
 }
 
 pub(super) fn list(resolved: &ResolvedProfile) -> Result<Vec<UpstreamModel>> {
@@ -72,6 +87,8 @@ fn newest_catalog(dir: &Path) -> Result<PathBuf> {
 }
 
 /// Claude Code's own, undocumented catalog; pinned by the fixture below.
+/// Only the `main` section — what its own `/model` picker offers — so a
+/// family names one model, not every past version of it.
 fn parse_claude(catalog: &Value) -> Result<Vec<UpstreamModel>> {
     let models = catalog
         .pointer("/catalog/config/models")
@@ -80,10 +97,15 @@ fn parse_claude(catalog: &Value) -> Result<Vec<UpstreamModel>> {
 
     Ok(models
         .iter()
+        .filter(|model| model.get("section").and_then(Value::as_str) == Some("main"))
         .filter_map(|model| {
             Some(UpstreamModel {
                 id: model.get("id")?.as_str()?.to_string(),
                 efforts: strings(model.pointer("/runtime/effort_levels")),
+                family: model
+                    .pointer("/runtime/family")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             })
         })
         .collect())
@@ -109,6 +131,7 @@ fn parse_codex(listing: &Value) -> Result<Vec<UpstreamModel>> {
                     .flatten()
                     .filter_map(|level| level.get("effort")?.as_str().map(str::to_string))
                     .collect(),
+                family: None,
             })
         })
         .collect())
@@ -123,6 +146,7 @@ fn parse_opencode(listing: &str) -> Vec<UpstreamModel> {
         .map(|id| UpstreamModel {
             id: id.to_string(),
             efforts: Vec::new(),
+            family: None,
         })
         .collect()
 }
@@ -192,29 +216,28 @@ mod tests {
     use super::*;
 
     /// The shape Claude Code 2.1.332 writes (trimmed): `effort_levels` is
-    /// `null` for a model without effort.
+    /// `null` for a model without effort, and past versions sit in the
+    /// `overflow` section.
     #[test]
-    fn parses_the_claude_catalog() {
+    fn parses_the_main_section_of_the_claude_catalog() {
         let catalog = serde_json::json!({
             "version": 2,
             "catalog": { "surface": "cc", "config": { "models": [
-                { "id": "claude-opus-5-5", "section": "main", "runtime": { "effort_levels": ["low", "max"] } },
-                { "id": "claude-haiku-4-5-20251001", "section": "overflow", "runtime": { "effort_levels": null } },
+                { "id": "claude-opus-5-5", "section": "main", "runtime": { "family": "opus", "effort_levels": ["low", "max"] } },
+                { "id": "claude-haiku-5-5", "section": "main", "runtime": { "family": "haiku", "effort_levels": null } },
+                { "id": "claude-opus-4-8", "section": "overflow", "runtime": { "family": "opus", "effort_levels": ["low"] } },
             ] } }
         });
 
+        let models = parse_claude(&catalog).unwrap();
+
+        let summary: Vec<(&str, &str, usize)> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.family(), m.efforts.len()))
+            .collect();
         assert_eq!(
-            parse_claude(&catalog).unwrap(),
-            [
-                UpstreamModel {
-                    id: "claude-opus-5-5".into(),
-                    efforts: vec!["low".into(), "max".into()]
-                },
-                UpstreamModel {
-                    id: "claude-haiku-4-5-20251001".into(),
-                    efforts: vec![]
-                },
-            ]
+            summary,
+            [("claude-opus-5-5", "opus", 2), ("claude-haiku-5-5", "haiku", 0)]
         );
         assert!(parse_claude(&serde_json::json!({ "version": 3 })).is_err());
     }
@@ -226,28 +249,25 @@ mod tests {
             { "slug": "codex-auto-review", "visibility": "hide", "supported_reasoning_levels": [] },
         ] });
 
-        assert_eq!(
-            parse_codex(&listing).unwrap(),
-            [UpstreamModel {
-                id: "gpt-6-luna".into(),
-                efforts: vec!["low".into(), "high".into()]
-            }]
-        );
+        let models = parse_codex(&listing).unwrap();
+
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gpt-6-luna");
+        assert_eq!(models[0].efforts, ["low", "high"]);
     }
 
+    /// `{name}` drops the provider path so `kilic/kilic.dev/cheap` names
+    /// `cheap`; `{family}` falls back to it where the vendor has none.
     #[test]
-    fn parses_opencode_lines() {
+    fn parses_opencode_lines_and_names_them_by_their_last_segment() {
+        let models = parse_opencode("kilic/kilic.dev/cheap\n\n  ollama/qwen3  \n");
+
+        let names: Vec<(&str, &str, &str)> = models.iter().map(|m| (m.id.as_str(), m.name(), m.family())).collect();
         assert_eq!(
-            parse_opencode("kilic/kilic.dev/cheap\n\n  ollama/qwen3  \n"),
+            names,
             [
-                UpstreamModel {
-                    id: "kilic/kilic.dev/cheap".into(),
-                    efforts: vec![]
-                },
-                UpstreamModel {
-                    id: "ollama/qwen3".into(),
-                    efforts: vec![]
-                },
+                ("kilic/kilic.dev/cheap", "cheap", "cheap"),
+                ("ollama/qwen3", "qwen3", "qwen3")
             ]
         );
     }

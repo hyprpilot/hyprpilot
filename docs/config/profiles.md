@@ -184,7 +184,10 @@ profiles:
       enabled: true
 ```
 
-- `{model}` must appear in the `id`; it renders as the vendor's own model id (`claude-opus-5-5`, `gpt-6-luna`), which also becomes the profile's `model`.
+- The `id` must contain one of three model placeholders. The profile's `model` is always the vendor's full id.
+  - `{model}` — the vendor's model id: `claude-opus-5-5`, `gpt-6-luna`, `kilic/kilic.dev/cheap`.
+  - `{name}` — the id after its last `/`: `kilic/kilic.dev/cheap` names `cheap`, `ollama/kimi-k3` names `kimi-k3`.
+  - `{family}` — Claude's model family (`opus`, `sonnet`, `haiku`, `fable`), so `claude/{family}` keeps alias-style ids like `claude/opus`; for other vendors it is `{name}`.
 - `{effort}` is optional. With it, every effort level the model supports gets its own profile and `effort` is set to that level; a model with no effort levels renders `{effort}` as `default` and keeps the template's own `effort`. Without it, one profile per model.
 - `include` / `exclude` are globs over the model id. Exclude beats include; no `include` takes every model.
 - Every other field is copied onto each generated profile, and [patches](./patches) apply to the generated ids like any other profile. An explicit profile with the same id as a generated one wins.
@@ -192,11 +195,11 @@ profiles:
 
 ### Where the models come from
 
-| Vendor        | Source                                                                                                 | Effort levels                |
-| ------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------- |
-| `claude-code` | Claude Code's own catalog, `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (`~/.claude` when unset) | `runtime.effort_levels`      |
-| `codex`       | `codex debug models`, models marked `visibility: list`                                                 | `supported_reasoning_levels` |
-| `opencode`    | `opencode models --standalone`, one `provider/model` per line                                          | none                         |
+| Vendor        | Source                                                                                                                                             | Effort levels                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `claude-code` | Claude Code's own catalog, `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (`~/.claude` when unset), `main` section only — one model per family | `runtime.effort_levels`      |
+| `codex`       | `codex debug models`, models marked `visibility: list`                                                                                             | `supported_reasoning_levels` |
+| `opencode`    | `opencode models --standalone`, one `provider/model` per line                                                                                      | none                         |
 
 Claude Code writes its catalog only after that account has run `claude` once, so a fresh account needs one `CLAUDE_CONFIG_DIR=<dir> claude` first; the catalog is Claude Code's internal format, so a change to it fails the sync rather than guessing. Codex without a login lists its bundled models and exits successfully — run `hyprpilot profiles --sync` after `codex login`. `amp` templates are refused: hyprpilot does not project `model` for amp.
 

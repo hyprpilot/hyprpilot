@@ -27,6 +27,8 @@ use crate::resolve::profile::ResolvedProfile;
 pub(crate) use upstream::UpstreamModel;
 
 const MODEL: &str = "{model}";
+const NAME: &str = "{name}";
+const FAMILY: &str = "{family}";
 const EFFORT: &str = "{effort}";
 /// What `{effort}` renders as for a model that reports no effort levels.
 const NO_EFFORT: &str = "default";
@@ -157,8 +159,11 @@ fn expand_one(
     if !template.enabled {
         return Ok(None);
     }
-    if !entry.id.contains(MODEL) {
-        bail!("a template id must contain `{MODEL}`");
+    if ![MODEL, NAME, FAMILY]
+        .iter()
+        .any(|placeholder| entry.id.contains(placeholder))
+    {
+        bail!("a template id must contain `{MODEL}`, `{NAME}` or `{FAMILY}`");
     }
     let filter = ModelFilter::new(template)?;
 
@@ -261,6 +266,8 @@ fn render(entry: &ProfileConfig, filter: &ModelFilter, models: &[UpstreamModel])
             profile.id = entry
                 .id
                 .replace(MODEL, &model.id)
+                .replace(NAME, model.name())
+                .replace(FAMILY, model.family())
                 .replace(EFFORT, effort.unwrap_or(NO_EFFORT));
             profile.model = Some(model.id.clone());
             if let Some(effort) = effort {
@@ -297,10 +304,12 @@ mod tests {
             UpstreamModel {
                 id: "claude-opus-5-5".into(),
                 efforts: vec!["low".into(), "max".into()],
+                family: None,
             },
             UpstreamModel {
                 id: "claude-haiku-4-5".into(),
                 efforts: vec![],
+                family: None,
             },
         ]
     }
@@ -341,6 +350,29 @@ mod tests {
             render_ids(&template_entry("claude/{model}", &[], &[])),
             ["claude/claude-opus-5-5", "claude/claude-haiku-4-5"]
         );
+    }
+
+    #[test]
+    fn family_and_name_keep_alias_style_ids() {
+        let model = UpstreamModel {
+            id: "claude-opus-5-5".into(),
+            efforts: vec![],
+            family: Some("opus".into()),
+        };
+        let gateway = UpstreamModel {
+            id: "kilic/kilic.dev/cheap".into(),
+            efforts: vec![],
+            family: None,
+        };
+        let entry = template_entry("claude/{family}", &[], &[]);
+        let filter = ModelFilter::new(entry.template.as_ref().unwrap()).unwrap();
+        let generated = render(&entry, &filter, &[model]);
+        assert_eq!(generated[0].id, "claude/opus");
+        assert_eq!(generated[0].model.as_deref(), Some("claude-opus-5-5"));
+
+        let entry = template_entry("kilic/{name}", &[], &[]);
+        let filter = ModelFilter::new(entry.template.as_ref().unwrap()).unwrap();
+        assert_eq!(render(&entry, &filter, &[gateway])[0].id, "kilic/cheap");
     }
 
     #[test]

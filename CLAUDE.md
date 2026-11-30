@@ -330,8 +330,11 @@ system_prompt = [
 A `[[profiles]]` entry with `template.enabled = true` (REQUIRED, so
 templating is an explicit opt-in; `false` drops the entry — how a patch
 switches one off) expands into one profile per upstream model, per
-effort level when the id names `{effort}`. `{model}` in the id is
-required. Expansion runs AFTER every layer folds and BEFORE `validate()`,
+effort level when the id names `{effort}`. The id needs `{model}` (full
+vendor id), `{name}` (after the last `/`, so `kilic/{name}` keeps
+`kilic/cheap`) or `{family}` (Claude's family, so `claude/{family}` keeps
+`claude/opus`; `{name}` elsewhere) — the placeholders exist so generated
+ids can match the ids patches, defaults and scripts already use. Expansion runs AFTER every layer folds and BEFORE `validate()`,
 at all three `config::load` callers, so launch, `profiles`, completion
 and the harness see one profile set. Crate root, not under `config/`,
 because it runs vendors.
@@ -356,7 +359,8 @@ because it runs vendors.
   (`resolve_effective_profile` on the literal brace id), but rendering
   uses the UNPATCHED entry — patches fold onto each generated id at
   resolve time, and folding them twice would duplicate list fields.
-- Listers (`upstream.rs`): claude reads the newest
+- Listers (`upstream.rs`): claude reads the `main` section (one model
+  per family, which is what makes `{family}` unique) of the newest
   `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (Claude Code's
   internal catalog, captain's call: NO fallback — a missing file errors
   with the `CLAUDE_CONFIG_DIR=<dir> claude` bootstrap); codex runs
