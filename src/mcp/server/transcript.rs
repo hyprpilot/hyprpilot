@@ -75,6 +75,8 @@ pub(crate) fn extract(turn: &str, provider: crate::config::AgentProvider) -> Ans
                 .then(|| event.get("item").and_then(|i| i.get("text")).and_then(Value::as_str))
                 .flatten()
         }),
+        // The harness refuses antigravity, so no turn of it is ever recorded.
+        crate::config::AgentProvider::Antigravity => None,
         // opencode emits a `text` part per block of prose, including one
         // BEFORE its tool calls, so the answer is every block of the
         // turn rather than the last one.

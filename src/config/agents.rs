@@ -132,6 +132,8 @@ pub enum AgentProvider {
     OpenCode,
     #[serde(rename = "amp")]
     Amp,
+    #[serde(rename = "antigravity")]
+    Antigravity,
 }
 
 impl AgentProvider {
@@ -145,6 +147,7 @@ impl AgentProvider {
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
             Self::Amp => "amp",
+            Self::Antigravity => "antigravity",
         }
     }
 }
@@ -316,8 +319,8 @@ mod tests {
         let ids: Vec<&str> = cfg.agents.agents.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["claude-code", "codex", "opencode", "amp"],
-            "defaults must seed the four built-in vendors"
+            vec!["claude-code", "codex", "opencode", "amp", "antigravity"],
+            "defaults must seed the five built-in vendors"
         );
 
         for a in &cfg.agents.agents {
@@ -331,6 +334,7 @@ mod tests {
         assert_eq!(by_id["codex"], AgentProvider::Codex);
         assert_eq!(by_id["opencode"], AgentProvider::OpenCode);
         assert_eq!(by_id["amp"], AgentProvider::Amp);
+        assert_eq!(by_id["antigravity"], AgentProvider::Antigravity);
 
         // Defaults now `exec` the vendors' NATIVE CLIs directly — not
         // the old `bunx …-acp` bridge invocations.
@@ -344,6 +348,7 @@ mod tests {
         assert_eq!(by_cmd["codex"], "codex");
         assert_eq!(by_cmd["opencode"], "opencode");
         assert_eq!(by_cmd["amp"], "amp");
+        assert_eq!(by_cmd["antigravity"], "agy");
     }
 
     #[test]
@@ -371,7 +376,7 @@ args = []
         let ids: Vec<&str> = cfg.agents.agents.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["claude-code", "codex", "opencode", "amp", "my-local"],
+            vec!["claude-code", "codex", "opencode", "amp", "antigravity", "my-local"],
             "overrides keep position, new ids append"
         );
 
@@ -439,6 +444,7 @@ command = "b"
             (AgentProvider::Codex, "\"codex\""),
             (AgentProvider::OpenCode, "\"opencode\""),
             (AgentProvider::Amp, "\"amp\""),
+            (AgentProvider::Antigravity, "\"antigravity\""),
         ] {
             assert_eq!(serde_json::to_string(&v).unwrap(), literal);
             let back: AgentProvider = serde_json::from_str(literal).unwrap();

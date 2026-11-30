@@ -150,6 +150,12 @@ provider = "amp"
 command = "amp"
 args = []
 
+[[agents]]
+id = "antigravity"
+provider = "antigravity"
+command = "agy"
+args = []
+
 # `[profile]` — a template's upstream model listing is refreshed by a
 # launch once it is older than this many days; 0 refreshes only an
 # empty cache. Seeded here because the resolver never backfills it.

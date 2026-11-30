@@ -5,13 +5,13 @@ order: 20
 
 # {{ $frontmatter.title }}
 
-An agent is the vendor CLI hyprpilot launches: `claude`, `codex`, `opencode`, or `amp`. An `agents` entry declares the native binary to `exec()` and which vendor projection to apply; profiles reference agents by id.
+An agent is the vendor CLI hyprpilot launches: `claude`, `codex`, `opencode`, `amp`, or `agy`. An `agents` entry declares the native binary to `exec()` and which vendor projection to apply; profiles reference agents by id.
 
 <!-- more -->
 
 ## Registering an agent
 
-The compiled defaults already seed the four built-ins — `claude-code`, `codex`, `opencode`, and `amp`, each with `args: []` — so most captains never write an `agents` entry at all. You only add one to point at a different binary, pin a default model, or set agent-wide env:
+The compiled defaults already seed the five built-ins — `claude-code`, `codex`, `opencode`, `amp`, and `antigravity`, each with `args: []` — so most captains never write an `agents` entry at all. You only add one to point at a different binary, pin a default model, or set agent-wide env:
 
 ```yaml
 agents:
@@ -28,20 +28,20 @@ agents:
 
 ## Fields
 
-| Field      | Type              | Default | What it does                                                                                |
-| ---------- | ----------------- | ------- | ------------------------------------------------------------------------------------------- |
-| `id`       | string            | —       | How profiles reference this agent. Unique within `agents`.                                  |
-| `provider` | enum              | —       | Which vendor projection to apply: `claude-code`, `codex`, `opencode`, or `amp`. Closed set. |
-| `command`  | string            | —       | The native CLI binary hyprpilot `exec()`s. Mandatory.                                       |
-| `args`     | string[]          | `[]`    | Base arguments. `[]` launches the vendor's interactive TUI.                                 |
-| `model`    | string (optional) | unset   | Default model; a profile's `model` overrides it (profile > agent > vendor default).         |
-| `effort`   | string (optional) | unset   | Default reasoning-effort knob, mapped to the vendor where supported.                        |
-| `cwd`      | path (optional)   | unset   | Default working directory; a profile `cwd` and `--cwd` override it.                         |
-| `env`      | map (optional)    | `{}`    | Environment overlaid on the inherited shell env.                                            |
+| Field      | Type              | Default | What it does                                                                                               |
+| ---------- | ----------------- | ------- | ---------------------------------------------------------------------------------------------------------- |
+| `id`       | string            | —       | How profiles reference this agent. Unique within `agents`.                                                 |
+| `provider` | enum              | —       | Which vendor projection to apply: `claude-code`, `codex`, `opencode`, `amp`, or `antigravity`. Closed set. |
+| `command`  | string            | —       | The native CLI binary hyprpilot `exec()`s. Mandatory.                                                      |
+| `args`     | string[]          | `[]`    | Base arguments. `[]` launches the vendor's interactive TUI.                                                |
+| `model`    | string (optional) | unset   | Default model; a profile's `model` overrides it (profile > agent > vendor default).                        |
+| `effort`   | string (optional) | unset   | Default reasoning-effort knob, mapped to the vendor where supported.                                       |
+| `cwd`      | path (optional)   | unset   | Default working directory; a profile `cwd` and `--cwd` override it.                                        |
+| `env`      | map (optional)    | `{}`    | Environment overlaid on the inherited shell env.                                                           |
 
 ## Seeded entries
 
-The compiled defaults seed four entries — override one by redeclaring its `id` (whole-entry replace, no field-level merge):
+The compiled defaults seed five entries — override one by redeclaring its `id` (whole-entry replace, no field-level merge):
 
 | `id`          | `provider`    | `command`  | `args` |
 | ------------- | ------------- | ---------- | ------ |
@@ -49,6 +49,7 @@ The compiled defaults seed four entries — override one by redeclaring its `id`
 | `codex`       | `codex`       | `codex`    | `[]`   |
 | `opencode`    | `opencode`    | `opencode` | `[]`   |
 | `amp`         | `amp`         | `amp`      | `[]`   |
+| `antigravity` | `antigravity` | `agy`      | `[]`   |
 
 There is no `agent` singleton and no generic/custom provider variant — see [the provider enum](#the-provider-enum) for how to launch wrapper binaries anyway.
 
@@ -56,12 +57,13 @@ There is no `agent` singleton and no generic/custom provider variant — see [th
 
 `provider` is a closed set — every agent must be one of these variants so that every profile gets the full native projection:
 
-| Provider      | Vendor                          | Default `command` |
-| ------------- | ------------------------------- | ----------------- |
-| `claude-code` | Anthropic Claude Code           | `claude`          |
-| `codex`       | OpenAI Codex                    | `codex`           |
-| `opencode`    | [opencode](https://opencode.ai) | `opencode`        |
-| `amp`         | [Amp](https://ampcode.com)      | `amp`             |
+| Provider      | Vendor                                               | Default `command` |
+| ------------- | ---------------------------------------------------- | ----------------- |
+| `claude-code` | Anthropic Claude Code                                | `claude`          |
+| `codex`       | OpenAI Codex                                         | `codex`           |
+| `opencode`    | [opencode](https://opencode.ai)                      | `opencode`        |
+| `amp`         | [Amp](https://ampcode.com)                           | `amp`             |
+| `antigravity` | [Google Antigravity](https://antigravity.google) CLI | `agy`             |
 
 There is no generic escape-hatch provider. If you want to launch a wrapper or a hand-rolled CLI, declare its `command` / `args` under one of these providers (accepting that vendor's flag conventions), or swap the binary per-profile via the flat [`command`/`args`/`env` override](./profiles#the-flat-command-args-env-override).
 
@@ -74,6 +76,7 @@ Each provider variant maps to a per-vendor command builder that projects the res
 - **`opencode`** (V2) — always `--standalone`, and everything else as native config in `OPENCODE_CONFIG_CONTENT`: the system prompt and model on the agent `mode` names (a synthetic `hyprpilot` agent when unset), that agent as `default_agent`, effort joined onto the model as `provider/model#effort`, MCP servers under `mcp.servers`, and tool policy as ordered `permissions` rules (`server_tool` actions, wildcards supported). The TUI takes no `--model` / `--agent`, so neither is ever emitted. `--standalone` gives the launch a private server that inherits its env; without it opencode attaches to one shared background service started with some earlier client's env, and the profile's config, database and API keys are ignored. A `--server` you pass after `--` suppresses it. The model must be a `provider/model` reference; a bare model id fails the launch, since opencode would otherwise drop the whole agent, system prompt included, without a word. An `OPENCODE_CONFIG_CONTENT` you set in the agent's `env` replaces the generated config wholesale — model, agent, system prompt, MCP servers and tool permissions are then not projected, and a warning says so.
 
 - **`amp`** — `--mode` (from `mode`), and MCP servers as `--mcp-config <path>`, a per-launch 0600 temp file like claude's. Amp selects its model and system prompt through the mode and takes no tool policy on its command line, so `model`, `effort`, `system_prompt` and `includeTools` / `excludeTools` / `autoRejectTools` are ignored with a warning: pick the model with `mode`, put instructions in `AGENTS.md`, and disable tools with `amp.tools.disable` in the settings file. Headless launches run `amp --execute` with the prompt on stdin; harness turns add `--stream-json` and `--no-archive-after-execute`, since Amp refuses to continue an archived thread.
+- **`antigravity`** — `--model`, `--effort`, `--mode`. agy has no flag for an MCP config or a system prompt, but it reads `AGENTS.md` and `.agents/mcp_config.json` from every workspace folder, so both go into a per-launch 0700 temp directory passed as `--add-dir`. The agent sees that directory as one more workspace folder. Tool visibility becomes exact-name `enabledTools` / `disabledTools` on each server (an empty `includeTools` disables the server), and `autoAcceptTools` becomes `mcp(<server>/<tool>)` allow rules in a session-only `--settings` overlay; agy documents only `*` as a tool wildcard, so other globs are skipped with a warning. **Interactive only:** a headless launch (`--prompt`, `--file`, piped stdin, `headless: true`, or a forwarded `-- -p`) and every [harness](../runtime/harness) launch are refused, and the harness does not list antigravity profiles, because Google's terms for consumer sign-in forbid wrapping `agy -p` in another tool or agent. To script agy, run `agy -p` yourself with an API key.
 
 MCP transport (stdio / http / sse) is inferred from field presence (`command` → stdio, `url` → http/sse). Any provider-native argument you pass after `--` suppresses the generated equivalent, so you can always override hyprpilot's projection by hand.
 
@@ -85,6 +88,7 @@ MCP transport (stdio / http / sse) is inferred from field presence (`command` �
 - **codex** — Codex has no single mode flag. The value must be either an approval policy (`untrusted`, `on-request`, `never`, or the deprecated `on-failure`) mapped to `--ask-for-approval`, or a sandbox mode (`read-only`, `workspace-write`, `danger-full-access`) mapped to `--sandbox`. An unsupported value fails before the terminal is handed to `codex`.
 - **opencode** — the agent name, set as `default_agent`.
 - **amp** — passed to `--mode` verbatim: `low`, `medium`, `high`, `ultra`, `claude-code`, or a plugin mode's key.
+- **antigravity** — passed to `--mode` verbatim: `accept-edits`, `auto`, or `plan`.
 
 ## Separating accounts
 

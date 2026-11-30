@@ -234,7 +234,7 @@ Listings are cached per account in `$XDG_CACHE_HOME/hyprpilot/models/` (`~/.cach
 
 ## Headless
 
-`headless: true` forces the profile to launch **non-interactively** — hyprpilot buffers stdin as the prompt and projects the vendor's one-shot invocation (`claude --print` / `codex exec` / `opencode run` / `amp --execute`), then the vendor exits:
+`headless: true` forces the profile to launch **non-interactively** — hyprpilot buffers stdin as the prompt and projects the vendor's one-shot invocation (`claude --print` / `codex exec` / `opencode run` / `amp --execute`; an antigravity profile refuses it), then the vendor exits:
 
 ```yaml
 profiles:

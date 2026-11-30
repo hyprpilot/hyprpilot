@@ -10,7 +10,7 @@ coding agents** — a single Rust binary. It resolves a session
 *profile* from layered config, projects that profile onto the chosen
 vendor's **native** CLI flags / env, optionally renames the
 tmux/zellij window, and `exec()`s into the vendor CLI
-(`claude` / `codex` / `opencode` / `amp`) — replacing its own process. There
+(`claude` / `codex` / `opencode` / `amp` / `agy`) — replacing its own process. There
 is **no background daemon, no unix socket, no overlay window, no
 desktop UI, no in-process agent bridge**. Those were removed in the
 strip refactor (K-725→734); do not reintroduce that vocabulary.
@@ -85,8 +85,8 @@ Key `src/` modules:
   native-flag projection + `exec`: `mod.rs` = dispatch / `exec` /
   `base_command` / redaction / shared helpers, `argv.rs` =
   flag-detection, `claude.rs` / `codex.rs` / `opencode.rs` /
-  `amp.rs` = the four vendor builders, `temp.rs` = the 0600 `TempConfig` guard +
-  reaper), `picker.rs` (interactive profile picker), `multiplexer.rs`
+  `amp.rs` / `antigravity.rs` = the five vendor builders, `temp.rs` = the
+  owner-only `TempConfig` guard (0600 file or 0700 directory) + reaper), `picker.rs` (interactive profile picker), `multiplexer.rs`
   (tmux/zellij rename).
 - `mcp/` — MCP catalogue (`mod.rs`, `loader.rs`), `auto_inject.rs`
   (one builder per in-tree server), `server/` = the four servers,
@@ -294,12 +294,12 @@ system_prompt = [
 
 - **`[[agents]]`** (`AgentConfig`): `id`, `provider`, `model?`,
   `effort?`, `command` (mandatory native binary), `args`, `cwd?`,
-  `env`. `defaults.toml` seeds the four built-ins (`claude`, `codex`,
-  `opencode`, `amp`, all `args = []`). There is no `[agent]` singleton.
+  `env`. `defaults.toml` seeds the five built-ins (`claude`, `codex`,
+  `opencode`, `amp`, `antigravity` running `agy`, all `args = []`). There is no `[agent]` singleton.
 - **`AgentProvider`** — closed enum keyed by wire name:
-  `claude-code` / `codex` / `opencode` / `amp` (per-vendor native-CLI
-  projection). There is no generic/`custom` escape hatch — every agent
-  is one of these four, so every profile gets the full native
+  `claude-code` / `codex` / `opencode` / `amp` / `antigravity`
+  (per-vendor native-CLI projection). There is no generic/`custom`
+  escape hatch — every agent is one of these five, so every profile gets the full native
   projection; a hand-rolled CLI declares its own `command` / `args`
   under one of these providers (or per-profile via the flat
   `command`/`args`/`env` override). New named vendor = new variant +
@@ -481,7 +481,13 @@ an optional `hyprpilot` namespace key:
   `mcp.servers` + an ordered `permissions` ruleset (last match wins,
   action `<server>_<tool>`, resource `*`) inside
   `OPENCODE_CONFIG_CONTENT`; amp gets `--mcp-config` (a bare server
-  map, by path) and no tool policy — it has no flag for one. Transport is
+  map, by path) and no tool policy — it has no flag for one; antigravity
+  gets `--add-dir <0700 temp dir>` holding `.agents/mcp_config.json`
+  (agy has no MCP-config or system-prompt flag but reads `.agents/` and
+  `AGENTS.md` from every workspace folder), exact-name `enabledTools` /
+  `disabledTools` per server, and `autoAcceptTools` as
+  `mcp(<server>/<tool>)` allow rules in a session-only `--settings`
+  overlay (only `*` is a documented wildcard). Transport is
   inferred by field presence (`command` → stdio, `url` → http/sse).
   Provider args the captain passed suppress the generated equivalents.
   Reserved names: each in-tree server's resolved name — see
@@ -1539,6 +1545,17 @@ no prompt flag falls through to the picker.
   modes still project via `-s`). `stdin_prompt = Some(prompt)`.
 - **opencode** — `run` subcommand + prompt POSITIONAL (opencode's
   `run [message…]` is positional-only; no stdin support).
+- **antigravity** — REFUSED, and so is every harness launch of it:
+  Google's terms for consumer sign-in forbid another tool or agent
+  driving `agy -p` (antigravity-cli#1493, staff reply 2026-11-12), and
+  hyprpilot cannot tell an API-key login from a consumer one. The
+  builder bails on a prompt, a forwarded `-p`/`--print`/`--prompt`, or a
+  `HarnessProjection`, which covers `--prompt`, `--file`, piped stdin,
+  `-- -p`, `spawn` and `session_send` (`headless = true` on a TTY with
+  no prompt already fails earlier, generically). `list_profiles` drops
+  antigravity rows so it never offers a launch that always fails. The
+  `--add-dir` workspace is readable by the agent, bearer tokens
+  included — documented in `docs/config/mcp.md`.
 
 **opencode is V2 only** (`opencode.rs`); there is no V1 projection and
 no version detection. Two V2 facts shape it:
@@ -1592,11 +1609,11 @@ harness rides the same enum: `Resume::Session(resume_token)` replaced
 `HarnessProjection.resume`, so the by-id path has one implementation
 rather than a CLI copy and a harness copy.
 
-| Intent | claude | codex | opencode |
-| ------ | ------ | ----- | -------- |
-| `Picker` | `--resume` | `resume` | **refused** |
-| `Last` | `--continue` | `resume --last` | `--continue` |
-| `Session` | `--resume <id>` | `resume <id>` | `--session <id>` |
+| Intent | claude | codex | opencode | antigravity |
+| ------ | ------ | ----- | -------- | ----------- |
+| `Picker` | `--resume` | `resume` | **refused** | **refused** |
+| `Last` | `--continue` | `resume --last` | `--continue` | `--continue` |
+| `Session` | `--resume <id>` | `resume <id>` | `--session <id>` | `--conversation <id>` |
 
 `--resume` takes `require_equals` so `hyprpilot --resume engineer`
 cannot read the positional `[PROFILE]` as a session id — the optional
@@ -1784,5 +1801,5 @@ Baseline smokes:
   agent's `command` at a stub on `$PATH` — e.g. `[[agents]] provider =
   "claude-code"`, `command = "echo"` — so the launch execs the stub and
   the projected argv is observable. (`provider` must still be one of
-  `claude-code` / `codex` / `opencode` / `amp`; there is no `custom`
+  `claude-code` / `codex` / `opencode` / `amp` / `antigravity`; there is no `custom`
   provider.)

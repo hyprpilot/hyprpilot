@@ -51,6 +51,11 @@ pub(super) fn list(resolved: &ResolvedProfile) -> Result<Vec<UpstreamModel>> {
         // shared background service, which carries some other client's env.
         AgentProvider::OpenCode => Ok(parse_opencode(&run(&command, &["models", "--standalone"])?)),
         AgentProvider::Amp => bail!("amp templates are not supported: hyprpilot does not project `model` for amp"),
+        // Listing runs `agy` from a tool, which Google's consumer terms do not
+        // clearly allow; antigravity profiles stay hand-written.
+        AgentProvider::Antigravity => {
+            bail!("antigravity templates are not supported: hyprpilot launches agy interactively only")
+        }
     }
 }
 

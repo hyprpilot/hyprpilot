@@ -734,6 +734,9 @@ impl Harness {
             .into_iter()
             .filter(|profile| self.delegates.allows(&profile.id))
             .filter(|profile| profile.harness_enabled || profile.error.is_some())
+            // `spawn` refuses antigravity whatever its `harness` block says,
+            // so listing it would offer a launch that always fails.
+            .filter(|profile| profile.provider != crate::config::AgentProvider::Antigravity.wire_id())
             .collect();
         let summary = profiles_table(&profiles, self.delegates.is_scoped());
 
