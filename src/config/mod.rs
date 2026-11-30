@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths;
 pub use agents::{
     AgentConfig, AgentProvider, AgentsConfig, ProfileConfig, ProfileDefaults, ProfileHarnessConfig, ProfileTemplate,
+    RenameKind,
 };
 pub use directory::{DirectoryLayer, ProjectConfig};
 pub use extensions::{McpFile, SkillEntry};

@@ -368,6 +368,10 @@ because it runs vendors.
   `models --standalone` (without it, it attaches to the shared service
   carrying another client's env). amp is refused (its model is not
   projected). Each run is bounded at 30 s with pipes drained on threads.
+- `template.rename` is an ordered list of `{ type, from, to }`; `type` is
+  the closed `RenameKind` enum, `replace` only (regex `replace_all`, `$1`
+  captures). Rules rewrite the rendered ID, never `model`, and an
+  invalid regex errors when the template is prepared.
 - Explicit ids beat generated ones; between templates the first wins
   with a warn. `Expanded::validate` adds "template(s) … expanded to no
   profile: run `hyprpilot profiles --sync`" to a validation failure.

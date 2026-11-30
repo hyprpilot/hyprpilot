@@ -63,6 +63,31 @@ pub struct ProfileTemplate {
     #[garde(skip)]
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Applied in order to each rendered profile id, after the
+    /// placeholders; the profile's `model` keeps the vendor's id.
+    #[garde(skip)]
+    #[serde(default)]
+    pub rename: Vec<TemplateRename>,
+}
+
+/// One `template.rename` rule.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateRename {
+    #[serde(default, rename = "type")]
+    pub kind: RenameKind,
+    /// A regex (`regex` crate syntax).
+    pub from: String,
+    /// The replacement; `$1` / `${name}` reference capture groups.
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RenameKind {
+    /// Replace every match of `from` with `to`.
+    #[default]
+    Replace,
 }
 
 /// One `[[agents]]` entry. No `permission_policy` on the agent —

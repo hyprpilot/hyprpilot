@@ -21,7 +21,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
-use crate::config::{Config, ProfileConfig, ProfileTemplate};
+use crate::config::{Config, ProfileConfig, ProfileTemplate, RenameKind};
 use crate::resolve::profile::ResolvedProfile;
 
 pub(crate) use upstream::UpstreamModel;
@@ -227,6 +227,7 @@ fn needs_sync(policy: SyncPolicy, cached: Option<&cache::Entry>, now: jiff::Time
 struct ModelFilter {
     include: Option<GlobSet>,
     exclude: GlobSet,
+    rename: Vec<(regex::Regex, String)>,
 }
 
 impl ModelFilter {
@@ -244,7 +245,22 @@ impl ModelFilter {
                 .then(|| set(&template.include))
                 .transpose()?,
             exclude: set(&template.exclude)?,
+            rename: template
+                .rename
+                .iter()
+                .map(|rule| match rule.kind {
+                    RenameKind::Replace => regex::Regex::new(&rule.from)
+                        .map(|from| (from, rule.to.clone()))
+                        .map_err(|err| anyhow!("template rename `{}`: {err}", rule.from)),
+                })
+                .collect::<Result<_>>()?,
         })
+    }
+
+    fn rename(&self, id: String) -> String {
+        self.rename
+            .iter()
+            .fold(id, |id, (from, to)| from.replace_all(&id, to.as_str()).into_owned())
     }
 
     fn allows(&self, model: &str) -> bool {
@@ -263,12 +279,14 @@ fn render(entry: &ProfileConfig, filter: &ModelFilter, models: &[UpstreamModel])
         };
         for effort in efforts {
             let mut profile = entry.clone();
-            profile.id = entry
-                .id
-                .replace(MODEL, &model.id)
-                .replace(NAME, model.name())
-                .replace(FAMILY, model.family())
-                .replace(EFFORT, effort.unwrap_or(NO_EFFORT));
+            profile.id = filter.rename(
+                entry
+                    .id
+                    .replace(MODEL, &model.id)
+                    .replace(NAME, model.name())
+                    .replace(FAMILY, model.family())
+                    .replace(EFFORT, effort.unwrap_or(NO_EFFORT)),
+            );
             profile.model = Some(model.id.clone());
             if let Some(effort) = effort {
                 profile.effort = Some(effort.to_string());
@@ -373,6 +391,32 @@ mod tests {
         let entry = template_entry("kilic/{name}", &[], &[]);
         let filter = ModelFilter::new(entry.template.as_ref().unwrap()).unwrap();
         assert_eq!(render(&entry, &filter, &[gateway])[0].id, "kilic/cheap");
+    }
+
+    #[test]
+    fn rename_rules_rewrite_the_id_in_order_but_not_the_model() {
+        let mut entry = template_entry("claude/{model}", &[], &[]);
+        entry.template.as_mut().unwrap().rename = serde_json::from_value(serde_json::json!([
+            { "type": "replace", "from": "^claude/claude-", "to": "claude/" },
+            { "from": "-(\\d+)-(\\d+)$", "to": "-$1.$2" },
+        ]))
+        .unwrap();
+        let filter = ModelFilter::new(entry.template.as_ref().unwrap()).unwrap();
+
+        let generated = render(&entry, &filter, &models());
+
+        assert_eq!(generated[0].id, "claude/opus-5.5");
+        assert_eq!(generated[0].model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(generated[1].id, "claude/haiku-4.5");
+    }
+
+    #[test]
+    fn an_invalid_rename_regex_is_an_error() {
+        let mut entry = template_entry("c/{model}", &[], &[]);
+        entry.template.as_mut().unwrap().rename =
+            serde_json::from_value(serde_json::json!([{ "from": "(", "to": "" }])).unwrap();
+
+        assert!(ModelFilter::new(entry.template.as_ref().unwrap()).is_err());
     }
 
     #[test]

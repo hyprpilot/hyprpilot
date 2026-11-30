@@ -62,23 +62,23 @@ The `profiles` list must be **non-empty** — the compiled defaults seed zero pr
 
 ### `profiles` entries
 
-| Field           | Type                                         | Default | What it does                                                                                                                  |
-| --------------- | -------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `id`            | string                                       | —       | Unique within `profiles`. The picker row + the positional `hyprpilot <id>`.                                                   |
-| `agent`         | string                                       | —       | Which `agents` entry to launch. Must reference a real `agents[].id`.                                                          |
-| `model`         | string (optional)                            | unset   | Overrides the agent's default model. Precedence: profile > agent > vendor default.                                            |
-| `effort`        | string (optional)                            | unset   | Reasoning-effort knob, mapped to the vendor's config surface where supported.                                                 |
-| `cwd`           | path (optional)                              | unset   | Where the agent runs. `~`, `${VAR}` expansion supported; falls back to the agent `cwd`, then `$PWD`.                          |
-| `mode`          | string (optional)                            | unset   | Vendor-specific starting mode. See [Agents → Modes](./agents#modes).                                                          |
-| `headless`      | bool (optional)                              | `false` | Force a non-interactive one-shot launch (requires a piped prompt). See [Headless](#headless).                                 |
-| `system_prompt` | `{ file, inject? }[]` (optional)             | unset   | Prompt files read at resolve time and prepended to the first turn. `[]` = no prompt. `inject` defaults `true`.                |
-| `mcps`          | `{ file … }[]` (optional)                    | unset   | Per-profile MCP catalogue — wholesale-replaces the shared set. `[]` = no MCPs. See [MCP](./mcp).                              |
-| `mcp`           | `mcp` block (optional)                       | unset   | Per-profile override of the in-tree MCP / skills block — wholesale-replaces the global.                                       |
-| `command`       | string (optional)                            | unset   | Replaces the base agent's `command` wholesale for this profile.                                                               |
-| `args`          | string[] (optional)                          | unset   | Replaces the base agent's `args` wholesale for this profile.                                                                  |
-| `env`           | map (optional)                               | `{}`    | Overlays the base agent's `env` per key; the profile's key wins on collision.                                                 |
-| `harness`       | `{ enabled? }` (optional)                    | unset   | Per-profile [agent-harness](../runtime/harness) policy. **Opt-in** — without this block the harness cannot drive the profile. |
-| `template`      | `{ enabled, include?, exclude? }` (optional) | unset   | Expands the entry into one profile per model the vendor lists. See [Templates](#templates).                                   |
+| Field           | Type                                                  | Default | What it does                                                                                                                  |
+| --------------- | ----------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`            | string                                                | —       | Unique within `profiles`. The picker row + the positional `hyprpilot <id>`.                                                   |
+| `agent`         | string                                                | —       | Which `agents` entry to launch. Must reference a real `agents[].id`.                                                          |
+| `model`         | string (optional)                                     | unset   | Overrides the agent's default model. Precedence: profile > agent > vendor default.                                            |
+| `effort`        | string (optional)                                     | unset   | Reasoning-effort knob, mapped to the vendor's config surface where supported.                                                 |
+| `cwd`           | path (optional)                                       | unset   | Where the agent runs. `~`, `${VAR}` expansion supported; falls back to the agent `cwd`, then `$PWD`.                          |
+| `mode`          | string (optional)                                     | unset   | Vendor-specific starting mode. See [Agents → Modes](./agents#modes).                                                          |
+| `headless`      | bool (optional)                                       | `false` | Force a non-interactive one-shot launch (requires a piped prompt). See [Headless](#headless).                                 |
+| `system_prompt` | `{ file, inject? }[]` (optional)                      | unset   | Prompt files read at resolve time and prepended to the first turn. `[]` = no prompt. `inject` defaults `true`.                |
+| `mcps`          | `{ file … }[]` (optional)                             | unset   | Per-profile MCP catalogue — wholesale-replaces the shared set. `[]` = no MCPs. See [MCP](./mcp).                              |
+| `mcp`           | `mcp` block (optional)                                | unset   | Per-profile override of the in-tree MCP / skills block — wholesale-replaces the global.                                       |
+| `command`       | string (optional)                                     | unset   | Replaces the base agent's `command` wholesale for this profile.                                                               |
+| `args`          | string[] (optional)                                   | unset   | Replaces the base agent's `args` wholesale for this profile.                                                                  |
+| `env`           | map (optional)                                        | `{}`    | Overlays the base agent's `env` per key; the profile's key wins on collision.                                                 |
+| `harness`       | `{ enabled? }` (optional)                             | unset   | Per-profile [agent-harness](../runtime/harness) policy. **Opt-in** — without this block the harness cannot drive the profile. |
+| `template`      | `{ enabled, include?, exclude?, rename? }` (optional) | unset   | Expands the entry into one profile per model the vendor lists. See [Templates](#templates).                                   |
 
 ## What a profile overrides
 
@@ -190,6 +190,18 @@ profiles:
   - `{family}` — Claude's model family (`opus`, `sonnet`, `haiku`, `fable`), so `claude/{family}` keeps alias-style ids like `claude/opus`; for other vendors it is `{name}`.
 - `{effort}` is optional. With it, every effort level the model supports gets its own profile and `effort` is set to that level; a model with no effort levels renders `{effort}` as `default` and keeps the template's own `effort`. Without it, one profile per model.
 - `include` / `exclude` are globs over the model id. Exclude beats include; no `include` takes every model.
+- `rename` rules rewrite each generated id, in order, after the placeholders render. Each rule is `{ type: replace, from: <regex>, to: <replacement> }`. `type` defaults to `replace`, which replaces every match. `to` can reference capture groups as `$1` or `${name}`. The profile's `model` always keeps the vendor's full id.
+
+```yaml
+template:
+  enabled: true
+  rename:
+    - from: '^claude/claude-' # claude/claude-opus-5-5 becomes claude/opus-5-5
+      to: 'claude/'
+    - from: '-(\d+)-(\d+)$' # claude/opus-5-5 becomes claude/opus-5.5
+      to: '-$1.$2'
+```
+
 - Every other field is copied onto each generated profile, and [patches](./patches) apply to the generated ids like any other profile. An explicit profile with the same id as a generated one wins.
 - The listing runs under the template's **own** patched env, so an account patch must match the template's literal id (`claude/*` does; `claude/claude-opus-*` does not).
 
