@@ -150,6 +150,45 @@ impl AgentProvider {
             Self::Antigravity => "antigravity",
         }
     }
+
+    /// What hyprpilot may do with this vendor beyond launching it for a
+    /// person to type into. One table, so every gate reads the same
+    /// answer instead of matching on the provider itself.
+    pub const fn capabilities(self) -> ProviderCapabilities {
+        match self {
+            Self::ClaudeCode | Self::Codex | Self::OpenCode => ProviderCapabilities {
+                driven: true,
+                holds_harness: true,
+                lists_models: true,
+            },
+            // hyprpilot does not project `model` for amp, so there is no
+            // listing a template could use.
+            Self::Amp => ProviderCapabilities {
+                driven: true,
+                holds_harness: true,
+                lists_models: false,
+            },
+            // Google's consumer terms forbid a tool driving `agy` or `agy`
+            // driving an orchestrator (antigravity-cli#1493).
+            Self::Antigravity => ProviderCapabilities {
+                driven: false,
+                holds_harness: false,
+                lists_models: false,
+            },
+        }
+    }
+}
+
+/// See [`AgentProvider::capabilities`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderCapabilities {
+    /// May take a prompt that did not come from a person at its TUI: a
+    /// headless prompt, piped stdin, or a harness `spawn`/`session_send`.
+    pub driven: bool,
+    /// May receive the harness MCP server, i.e. drive other agents.
+    pub holds_harness: bool,
+    /// Has a model listing profile templates can expand from.
+    pub lists_models: bool,
 }
 
 /// `[profiles.harness]` — how a profile relates to `mcp harness`.
@@ -303,6 +342,25 @@ mod tests {
     /// Pin the seeded `[[agents]]` registry shape. If the seeded
     /// entries drift — wrong provider name, missing id, non-native
     /// command — this fires before a spawn `exec`s the wrong binary.
+    /// agy may only be started for a person: never driven, never handed
+    /// the harness, never listed for templates.
+    #[test]
+    fn antigravity_is_the_one_provider_that_may_not_be_driven() {
+        let undriven: Vec<AgentProvider> = [
+            AgentProvider::ClaudeCode,
+            AgentProvider::Codex,
+            AgentProvider::OpenCode,
+            AgentProvider::Amp,
+            AgentProvider::Antigravity,
+        ]
+        .into_iter()
+        .filter(|provider| !provider.capabilities().driven)
+        .collect();
+        assert_eq!(undriven, [AgentProvider::Antigravity]);
+        let agy = AgentProvider::Antigravity.capabilities();
+        assert!(!agy.holds_harness && !agy.lists_models);
+    }
+
     /// `templates::expand` `.expect()`s this leaf.
     #[test]
     fn defaults_seed_the_template_refresh_interval() {

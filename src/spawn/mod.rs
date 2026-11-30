@@ -154,12 +154,22 @@ pub(crate) fn prepare(
         profile.mcp = Some(base);
     }
 
-    // agy runs only as a session a person drives: no pipe standing in for
-    // that person, and no harness through which agy would drive others.
-    if resolved.agent.provider == crate::config::AgentProvider::Antigravity {
-        if origin == LaunchOrigin::Cli && !stdin_is_tty {
-            bail!("antigravity profiles launch interactively only: stdin must be a terminal, not a pipe");
+    let capabilities = resolved.agent.provider.capabilities();
+    if !capabilities.driven {
+        match origin {
+            LaunchOrigin::Harness => bail!(
+                "{} profiles cannot be driven by the hyprpilot harness: launch the profile interactively instead",
+                resolved.agent.provider.wire_id()
+            ),
+            // Otherwise the `-- <args>` escape hatch hands the vendor the pipe.
+            LaunchOrigin::Cli if !stdin_is_tty => bail!(
+                "{} profiles launch interactively only: stdin must be a terminal, not a pipe",
+                resolved.agent.provider.wire_id()
+            ),
+            LaunchOrigin::Cli => {}
         }
+    }
+    if !capabilities.holds_harness {
         let no_harness: crate::config::McpConfig =
             serde_json::from_value(serde_json::json!({ "harness": { "enabled": false } }))
                 .expect("a literal [mcp.harness] block parses");
@@ -210,6 +220,12 @@ pub(crate) fn prepare(
             LaunchOrigin::Harness => bail!("an MCP-initiated launch has no stdin; pass `prompt` or `file`"),
         },
     )?;
+    if prompt.is_some() && !capabilities.driven {
+        bail!(
+            "{} profiles launch interactively only: drop --prompt / --file / `headless`",
+            resolved.agent.provider.wire_id()
+        );
+    }
     if let Some(prompt) = prompt.as_deref() {
         tracing::info!(bytes = prompt.len(), "cli: headless launch — prompt resolved");
     }
@@ -305,8 +321,8 @@ fn bare_command(cfg: &Config, profile_id: Option<String>, args: Vec<String>) -> 
         None => select_profile_without_positional(cfg, std::io::stdin().is_terminal(), false, None, &[])?,
     };
     let (resolved, _profile) = resolve_into_instance_and_profile(cfg, Some(profile_id.as_str()), &[])?;
-    if resolved.agent.provider == crate::config::AgentProvider::Antigravity {
-        providers::refuse_programmatic_agy(&args)?;
+    if !resolved.agent.provider.capabilities().driven {
+        providers::refuse_driving_args(resolved.agent.provider, &args)?;
     }
     let mut command = providers::base_command(&resolved);
     command.args = args;

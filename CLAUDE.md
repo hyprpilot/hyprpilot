@@ -1549,19 +1549,24 @@ no prompt flag falls through to the picker.
   Google's terms for consumer sign-in forbid another tool or agent
   driving `agy -p` (antigravity-cli#1493, staff reply 2026-11-12), and
   hyprpilot cannot tell an API-key login from a consumer one. The
-  builder bails on a prompt or a `HarnessProjection`, and
-  `refuse_programmatic` refuses any argv that hands agy a prompt or a
+  gates read `AgentProvider::capabilities()` (`ProviderCapabilities {
+  driven, holds_harness, lists_models }`), one table per vendor, never a
+  `provider == Antigravity` match: `spawn::prepare` refuses a prompt, a
+  piped stdin and a harness origin when `!driven`, folds
+  `[mcp.harness] enabled = false` when `!holds_harness`, `list_profiles`
+  hides `!driven` profiles, and templates refuse `!lists_models` (amp too).
+  The one vendor-specific piece is argv: `refuse_driving_args` dispatches
+  to agy's `refuse_programmatic`, which refuses any argv that hands agy a prompt or a
   scripted mode — `p`/`print`/`prompt`/`i`/`prompt-interactive` and the
   print-mode `input-format`/`output-format`/`json-schema`/`print-timeout`,
   compared with dashes and `=value` stripped because agy's Go `flag`
   parser reads `-print`, `--p` and `-p=x` as `-p` — plus the `acp`
-  subcommand. `spawn::prepare` refuses a CLI launch whose stdin is not a
-  terminal (the `-- <args>` escape hatch would otherwise hand agy the
-  pipe) and folds `[mcp.harness] enabled = false` over the profile, so an
-  agy session never holds the harness and cannot become an orchestrator.
-  `bare_command` (`hyprpilot run`) skips the builder, so it calls
-  `refuse_programmatic` itself. `list_profiles` drops antigravity rows, and
-  templates refuse it (listing would run `agy` from a tool). The
+  subcommand. The piped-stdin refusal matters because the `-- <args>`
+  escape hatch would otherwise hand agy the pipe; `!holds_harness` is what
+  keeps an agy session from becoming an orchestrator. `bare_command`
+  (`hyprpilot run`) skips the builder, so it calls `refuse_driving_args`
+  itself. Templates refuse agy because listing would run `agy` from a
+  tool. The
   `--add-dir` workspace is readable by the agent, bearer tokens
   included — documented in `docs/config/mcp.md`.
 

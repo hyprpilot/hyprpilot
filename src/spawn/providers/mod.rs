@@ -36,7 +36,6 @@ use crate::resolve::profile::ResolvedProfile;
 
 mod amp;
 mod antigravity;
-pub(crate) use antigravity::refuse_programmatic as refuse_programmatic_agy;
 mod argv;
 mod claude;
 mod codex;
@@ -167,6 +166,16 @@ pub(crate) fn build_command(
             resume,
             harness,
         ),
+    }
+}
+
+/// Refuse argv that would make hyprpilot drive a vendor it may only
+/// start for a person (`!capabilities().driven`). The argv rules are the
+/// vendor's own flag names, so they live with its builder.
+pub(crate) fn refuse_driving_args(provider: AgentProvider, args: &[String]) -> Result<()> {
+    match provider {
+        AgentProvider::Antigravity => antigravity::refuse_programmatic(args),
+        AgentProvider::ClaudeCode | AgentProvider::Codex | AgentProvider::OpenCode | AgentProvider::Amp => Ok(()),
     }
 }
 

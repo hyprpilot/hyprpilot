@@ -48,7 +48,7 @@ const PROGRAMMATIC_FLAGS: [&str; 9] = [
 /// so `-print`, `--p` and `-p=x` are all `-p`: names are compared with
 /// both dashes and any `=value` stripped. `acp` is the protocol server a
 /// client drives.
-pub(crate) fn refuse_programmatic(args: &[String]) -> Result<()> {
+pub(super) fn refuse_programmatic(args: &[String]) -> Result<()> {
     for arg in args {
         let name = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'));
         let refused = match name {
@@ -79,18 +79,9 @@ pub(super) fn build_antigravity(
     resume: Option<&Resume>,
     harness: Option<&HarnessProjection>,
 ) -> Result<SpawnCommand> {
-    if harness.is_some() {
-        bail!(
-            "antigravity profiles cannot be driven by the hyprpilot harness: Google's terms forbid another agent \
-             driving `agy` on a consumer sign-in. Launch the profile interactively instead"
-        );
-    }
-    if prompt.is_some() {
-        bail!(
-            "antigravity profiles launch interactively only: Google's terms forbid wrapping headless `agy -p` \
-             on a consumer sign-in. Drop --prompt/--file/piped stdin, or run `agy -p` yourself with an API key"
-        );
-    }
+    // `spawn::prepare` refuses a prompt and a harness launch for every
+    // provider that is not `driven`; this builder only ever sees neither.
+    debug_assert!(prompt.is_none() && harness.is_none());
     let mut command = base_command(resolved);
     let detect_args = combined_args(&command.args, &provider_args);
     refuse_programmatic(&detect_args)?;
@@ -339,27 +330,10 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_headless_prompt_and_the_harness() {
+    fn a_forwarded_prompt_flag_is_refused() {
         let resolved = resolved(AgentProvider::Antigravity);
-        let headless = build_command(&resolved, None, &[], vec![], Some("go"), None, None).unwrap_err();
-        assert!(headless.to_string().contains("interactively only"), "{headless}");
-        let forwarded =
-            build_command(&resolved, None, &[], vec!["-p".into(), "go".into()], None, None, None).unwrap_err();
-        assert!(forwarded.to_string().contains("interactively only"), "{forwarded}");
-
-        let harness = build_command(
-            &resolved,
-            None,
-            &[],
-            vec![],
-            None,
-            None,
-            Some(&HarnessProjection {
-                structured_output: true,
-            }),
-        )
-        .unwrap_err();
-        assert!(harness.to_string().contains("harness"), "{harness}");
+        let err = build_command(&resolved, None, &[], vec!["-p".into(), "go".into()], None, None, None).unwrap_err();
+        assert!(err.to_string().contains("interactively only"), "{err}");
     }
 
     /// Go's `flag` package reads `-print`, `--p` and `-p=x` as `-p`.
