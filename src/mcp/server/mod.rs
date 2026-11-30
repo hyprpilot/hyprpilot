@@ -113,8 +113,10 @@ impl ConfigSource {
     /// restarting the sidecar. `anchor` is the directory the delegate
     /// will run in; `None` walks from the sidecar's own.
     pub fn load(&self, anchor: Option<&std::path::Path>) -> anyhow::Result<crate::config::Config> {
-        let cfg = crate::config::load(self.path.as_deref(), &self.profiles, anchor)?.config;
-        cfg.validate()?;
+        let mut cfg = crate::config::load(self.path.as_deref(), &self.profiles, anchor)?.config;
+        // Cache only: the launcher already listed, and a tool call must not
+        // wait on a vendor.
+        crate::templates::expand(&mut cfg, crate::templates::SyncPolicy::Never)?.validate(&cfg)?;
 
         Ok(cfg)
     }

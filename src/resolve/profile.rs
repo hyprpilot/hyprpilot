@@ -236,6 +236,7 @@ mod tests {
             cwd: None,
             headless: None,
             harness: None,
+            template: None,
             command: None,
             args: None,
             env: Default::default(),
@@ -382,6 +383,7 @@ mod tests {
             },
             profile: crate::config::ProfileDefaults {
                 default: Some("ask".into()),
+                template_refresh_days: None,
             },
             profiles: vec![profile("ask", "cc", None, None)],
             ..Default::default()

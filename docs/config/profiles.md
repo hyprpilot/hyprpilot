@@ -55,28 +55,30 @@ The `profiles` list must be **non-empty** — the compiled defaults seed zero pr
 
 ### `profile`
 
-| Field     | Type              | Default | What it does                                                                                                 |
-| --------- | ----------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `default` | string (optional) | unset   | The `profiles[].id` bare `hyprpilot` launches when no positional profile is given. Must name a real profile. |
+| Field                   | Type              | Default | What it does                                                                                                               |
+| ----------------------- | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `default`               | string (optional) | unset   | The `profiles[].id` bare `hyprpilot` launches when no positional profile is given. Must name a real profile.               |
+| `template_refresh_days` | integer           | `7`     | Days a [template](#templates)'s model listing stays fresh before a launch refreshes it. `0` refreshes only an empty cache. |
 
 ### `profiles` entries
 
-| Field           | Type                             | Default | What it does                                                                                                                  |
-| --------------- | -------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `id`            | string                           | —       | Unique within `profiles`. The picker row + the positional `hyprpilot <id>`.                                                   |
-| `agent`         | string                           | —       | Which `agents` entry to launch. Must reference a real `agents[].id`.                                                          |
-| `model`         | string (optional)                | unset   | Overrides the agent's default model. Precedence: profile > agent > vendor default.                                            |
-| `effort`        | string (optional)                | unset   | Reasoning-effort knob, mapped to the vendor's config surface where supported.                                                 |
-| `cwd`           | path (optional)                  | unset   | Where the agent runs. `~`, `${VAR}` expansion supported; falls back to the agent `cwd`, then `$PWD`.                          |
-| `mode`          | string (optional)                | unset   | Vendor-specific starting mode. See [Agents → Modes](./agents#modes).                                                          |
-| `headless`      | bool (optional)                  | `false` | Force a non-interactive one-shot launch (requires a piped prompt). See [Headless](#headless).                                 |
-| `system_prompt` | `{ file, inject? }[]` (optional) | unset   | Prompt files read at resolve time and prepended to the first turn. `[]` = no prompt. `inject` defaults `true`.                |
-| `mcps`          | `{ file … }[]` (optional)        | unset   | Per-profile MCP catalogue — wholesale-replaces the shared set. `[]` = no MCPs. See [MCP](./mcp).                              |
-| `mcp`           | `mcp` block (optional)           | unset   | Per-profile override of the in-tree MCP / skills block — wholesale-replaces the global.                                       |
-| `command`       | string (optional)                | unset   | Replaces the base agent's `command` wholesale for this profile.                                                               |
-| `args`          | string[] (optional)              | unset   | Replaces the base agent's `args` wholesale for this profile.                                                                  |
-| `env`           | map (optional)                   | `{}`    | Overlays the base agent's `env` per key; the profile's key wins on collision.                                                 |
-| `harness`       | `{ enabled? }` (optional)        | unset   | Per-profile [agent-harness](../runtime/harness) policy. **Opt-in** — without this block the harness cannot drive the profile. |
+| Field           | Type                                                   | Default | What it does                                                                                                                  |
+| --------------- | ------------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`            | string                                                 | —       | Unique within `profiles`. The picker row + the positional `hyprpilot <id>`.                                                   |
+| `agent`         | string                                                 | —       | Which `agents` entry to launch. Must reference a real `agents[].id`.                                                          |
+| `model`         | string (optional)                                      | unset   | Overrides the agent's default model. Precedence: profile > agent > vendor default.                                            |
+| `effort`        | string (optional)                                      | unset   | Reasoning-effort knob, mapped to the vendor's config surface where supported.                                                 |
+| `cwd`           | path (optional)                                        | unset   | Where the agent runs. `~`, `${VAR}` expansion supported; falls back to the agent `cwd`, then `$PWD`.                          |
+| `mode`          | string (optional)                                      | unset   | Vendor-specific starting mode. See [Agents → Modes](./agents#modes).                                                          |
+| `headless`      | bool (optional)                                        | `false` | Force a non-interactive one-shot launch (requires a piped prompt). See [Headless](#headless).                                 |
+| `system_prompt` | `{ file, inject? }[]` (optional)                       | unset   | Prompt files read at resolve time and prepended to the first turn. `[]` = no prompt. `inject` defaults `true`.                |
+| `mcps`          | `{ file … }[]` (optional)                              | unset   | Per-profile MCP catalogue — wholesale-replaces the shared set. `[]` = no MCPs. See [MCP](./mcp).                              |
+| `mcp`           | `mcp` block (optional)                                 | unset   | Per-profile override of the in-tree MCP / skills block — wholesale-replaces the global.                                       |
+| `command`       | string (optional)                                      | unset   | Replaces the base agent's `command` wholesale for this profile.                                                               |
+| `args`          | string[] (optional)                                    | unset   | Replaces the base agent's `args` wholesale for this profile.                                                                  |
+| `env`           | map (optional)                                         | `{}`    | Overlays the base agent's `env` per key; the profile's key wins on collision.                                                 |
+| `harness`       | `{ enabled? }` (optional)                              | unset   | Per-profile [agent-harness](../runtime/harness) policy. **Opt-in** — without this block the harness cannot drive the profile. |
+| `template`      | `{ enabled, include?, exclude?, filters? }` (optional) | unset   | Expands the entry into one profile per model the vendor lists. See [Templates](#templates).                                   |
 
 ## What a profile overrides
 
@@ -163,6 +165,72 @@ patches:
 This is a _harness_ policy, not a hidden flag — `hyprpilot profiles` still lists every profile and `hyprpilot personal/deploy` still launches it. It says "an agent may not drive this one", not "nobody may".
 
 It is a block rather than a bare `harness: true` so later per-profile harness policy lands as a sibling field instead of a second top-level flag.
+
+## Templates
+
+A profile with `template.enabled: true` is not launched itself: it expands into one profile per model its vendor reports, so new models show up without editing the config. `enabled` is required — templating is always an explicit opt-in — and `enabled: false` drops the entry entirely, which is how a patch switches a template off.
+
+```yaml
+profiles:
+  - id: 'claude/{model}-{effort}'
+    agent: claude-code
+    mode: auto
+    template:
+      enabled: true
+      include: ['claude-opus-*', 'claude-sonnet-*']
+  - id: 'codex/{model}'
+    agent: codex
+    template:
+      enabled: true
+```
+
+- `{model}` must appear in the `id`. It renders as the vendor's model id after the `filters` (below), and the profile's `model` is always the vendor's full id.
+- `{effort}` is optional. With it, every effort level the model supports gets its own profile and `effort` is set to that level; a model with no effort levels renders `{effort}` as `default` and keeps the template's own `effort`. Without it, one profile per model.
+- `include` / `exclude` are globs over the model id. Exclude beats include; no `include` takes every model.
+- `filters` is an ordered list that turns the vendor's model id into what `{model}` renders as. Each entry names its `type`. Today the only type is `rename`: `{ type: rename, from: <regex>, to: <replacement> }`, which replaces every match. `to` can reference capture groups as `$1`. Filters see only the vendor id, never the template's own prefix or the effort suffix. If two models end up with the same id, the first wins.
+
+```yaml
+profiles:
+  - id: 'claude/{model}-{effort}' # claude/opus-high, …
+    agent: claude-code
+    template:
+      enabled: true
+      filters:
+        - type: rename
+          from: '^claude-([a-z]+)-.*$' # claude-opus-5-5 becomes opus
+          to: '$1'
+  - id: 'kilic/{model}' # kilic/cheap, …
+    agent: opencode
+    template:
+      enabled: true
+      include: ['kilic/kilic.dev/*']
+      filters:
+        - type: rename
+          from: '^kilic/kilic\.dev/' # kilic/kilic.dev/cheap becomes cheap
+          to: ''
+```
+
+- Every other field is copied onto each generated profile, and [patches](./patches) apply to the generated ids like any other profile. An explicit profile with the same id as a generated one wins.
+- The listing runs under the template's **own** patched env, so an account patch must match the template's literal id (`claude/*` does; `claude/claude-opus-*` does not).
+
+### Where the models come from
+
+| Vendor        | Source                                                                                                                                                         | Effort levels                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `claude-code` | Claude Code's own catalog, `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (`~/.claude` when unset), `main` section only — the current model of each family | `runtime.effort_levels`      |
+| `codex`       | `codex debug models`, models marked `visibility: list`                                                                                                         | `supported_reasoning_levels` |
+| `opencode`    | `opencode models --standalone`, one `provider/model` per line                                                                                                  | none                         |
+
+Claude Code writes its catalog only after that account has run `claude` once, so a fresh account needs one `CLAUDE_CONFIG_DIR=<dir> claude` first; the catalog is Claude Code's internal format, so a change to it fails the sync rather than guessing. Codex without a login lists its bundled models and exits successfully — run `hyprpilot profiles --sync` after `codex login`. `amp` templates are refused: hyprpilot does not project `model` for amp.
+
+### Sync and cache
+
+Listings are cached per account in `$XDG_CACHE_HOME/hyprpilot/models/` (`~/.cache/hyprpilot/models/`), one JSON file each, keyed by the vendor, its command and the account env (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, …) — so personal and work overlays never share a listing. It is machine state: delete it and the next launch lists again.
+
+- A launch, `hyprpilot profiles` or `hyprpilot run` lists a template's models when its cache is **empty** or older than `profile.template_refresh_days` (default 7). A failed listing keeps the previous models and is retried after an hour, not on every launch.
+- `hyprpilot profiles --sync` lists every template now and exits non-zero if any listing fails.
+- Shell completion and the MCP sidecars never list; they expand from the cache as it is.
+- A listing is bounded at 30 seconds. With the default `error` log level, a failed background refresh is silent apart from the missing profiles — `--sync` or `--log-level warn` shows why.
 
 ## Headless
 

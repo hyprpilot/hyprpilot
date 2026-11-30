@@ -37,7 +37,7 @@ regex = "1"
 # because rmcp moved to it too (RUSTSEC-2026-0543 marks chrono
 # unmaintained), so with rmcp's `chrono` feature off chrono leaves the
 # graph entirely.
-jiff = "1"
+jiff = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `serde_yaml` was archived by its author and publishes as

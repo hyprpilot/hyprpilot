@@ -15,6 +15,12 @@ pub fn base() -> &'static BaseDirs {
     CACHE.get_or_init(|| BaseDirs::new().expect("unable to resolve user base directories"))
 }
 
+/// `$XDG_CACHE_HOME/hyprpilot` — machine state that may be deleted at
+/// any time, never config.
+pub fn cache_dir() -> PathBuf {
+    base().cache_dir().join(APP_NAME)
+}
+
 pub fn config_dir() -> PathBuf {
     base().config_dir().join(APP_NAME)
 }

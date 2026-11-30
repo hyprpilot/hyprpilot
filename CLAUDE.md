@@ -158,6 +158,7 @@ hyprpilot review -- --resume    # everything after `--` is forwarded verbatim
 hyprpilot profiles              # table of configured profiles
 hyprpilot run amp/high -- login # the profile's command + env, only these args
 hyprpilot profiles --json       # machine-readable
+hyprpilot profiles --sync       # re-list every template's models now
 hyprpilot mcp serve             # general tools (`open`)
 hyprpilot mcp skills --skill-dir '{"dir":"/abs/path","ignore":[],"watch":true}' --prompt-file ~/AGENTS.md
 hyprpilot mcp harness --max-sessions 64 --max-live-sessions 0
@@ -323,6 +324,58 @@ system_prompt = [
   value wholesale (no append/merge — flags have no stable key to
   merge by); `env` OVERLAYS the base agent's `env` per-key, with the
   profile's key winning on collision and absent keys left untouched.
+
+### Profile templates (`src/templates/`)
+
+A `[[profiles]]` entry with `template.enabled = true` (REQUIRED, so
+templating is an explicit opt-in; `false` drops the entry — how a patch
+switches one off) expands into one profile per upstream model, per
+effort level when the id names `{effort}`. The id needs `{model}`, which
+renders the vendor id after `template.filters`; there are deliberately no
+vendor-specific placeholders — a `rename` filter is the one way to shape an id. Expansion runs AFTER every layer folds and BEFORE `validate()`,
+at all three `config::load` callers, so launch, `profiles`, completion
+and the harness see one profile set. Crate root, not under `config/`,
+because it runs vendors.
+
+- **`SyncPolicy` is the only thing that differs per caller.** `Auto`
+  (launch, `profiles`, `run`): list when the cache is empty, older than
+  `[profile] template_refresh_days` (seeded 7, `0` = empty only), or a
+  failed listing is over an hour old; a failure warns and keeps the old
+  models. `Force` (`profiles --sync`): list all, fail on any error.
+  `Never` (completion, every `mcp` sidecar incl. the harness's
+  `ConfigSource::load`): cache only, and an invalid template is skipped
+  with a warn — a completer must not run a vendor and an invalid template
+  must not kill a sidecar.
+- **The cache key is account-scoped and caller-independent**: provider +
+  command + the RAW values of `CLAUDE_CONFIG_DIR` / `CODEX_HOME` /
+  `OPENCODE_CONFIG_DIR` / `OPENCODE_DB` / `XDG_CONFIG_HOME` /
+  `XDG_DATA_HOME` from the profile's own env, never the process env —
+  the launcher, completion and a sidecar see different process envs and
+  must still hit one file. No template id: equivalent templates share a
+  listing; include/exclude apply at render.
+- **`enabled` and the listing env come from the PATCHED template**
+  (`resolve_effective_profile` on the literal brace id), but rendering
+  uses the UNPATCHED entry — patches fold onto each generated id at
+  resolve time, and folding them twice would duplicate list fields.
+- Listers (`upstream.rs`): claude reads the `main` section (the current
+  model of each family, so a rename to the family is unique) of the newest
+  `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (Claude Code's
+  internal catalog, captain's call: NO fallback — a missing file errors
+  with the `CLAUDE_CONFIG_DIR=<dir> claude` bootstrap); codex runs
+  `debug models` and keeps `visibility == "list"`; opencode runs
+  `models --standalone` (without it, it attaches to the shared service
+  carrying another client's env). amp is refused (its model is not
+  projected). Each run is bounded at 30 s with pipes drained on threads.
+- `template.filters` is an ordered list of `TemplateFilter`, an internally
+  tagged enum (`type` required) so new filter kinds slot in without a
+  shape change. `rename { from, to }` is the only kind: regex
+  `replace_all` with `$1` captures, on the MODEL ID into what `{model}`
+  renders — never the template's own prefix or the effort suffix, never
+  `model` — so a filter only ever reasons about what the vendor sent. An
+  invalid regex errors when the template is prepared.
+- Explicit ids beat generated ones; between templates the first wins
+  with a warn. `Expanded::validate` adds "template(s) … expanded to no
+  profile: run `hyprpilot profiles --sync`" to a validation failure.
 
 ### Resolution (single source of truth)
 
@@ -1608,7 +1661,8 @@ before hand-off.
 
 ## Paths (`paths.rs`)
 
-XDG config dir resolution, config-file discovery (`CONFIG_EXTENSIONS`
+XDG config + cache dir resolution (`cache_dir()` = `$XDG_CACHE_HOME/hyprpilot`,
+machine state only), config-file discovery (`CONFIG_EXTENSIONS`
 priority `toml > json > yaml > yml`; multiple matches error),
 `resolve_user` (`~` / `$VAR` expansion via `shellexpand`, then
 `path-absolutize` for `./` / `../` collapse + cwd-relative joins).

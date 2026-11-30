@@ -150,6 +150,12 @@ provider = "amp"
 command = "amp"
 args = []
 
+# `[profile]` — a template's upstream model listing is refreshed by a
+# launch once it is older than this many days; 0 refreshes only an
+# empty cache. Seeded here because the resolver never backfills it.
+[profile]
+template_refresh_days = 7
+
 # `[[profiles]]` — captain-supplied. NOT seeded by defaults so a
 # fresh install presents a single source of truth for "which profiles
 # exist": the captain's on-disk config. Validation rejects an empty

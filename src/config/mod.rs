@@ -17,7 +17,10 @@ use merge::Merge;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
-pub use agents::{AgentConfig, AgentProvider, AgentsConfig, ProfileConfig, ProfileDefaults, ProfileHarnessConfig};
+pub use agents::{
+    AgentConfig, AgentProvider, AgentsConfig, ProfileConfig, ProfileDefaults, ProfileHarnessConfig, ProfileTemplate,
+    TemplateFilter,
+};
 pub use directory::{DirectoryLayer, ProjectConfig};
 pub use extensions::{McpFile, SkillEntry};
 pub use mcp::McpConfig;
@@ -399,6 +402,7 @@ mod tests {
                 cwd: None,
                 headless: None,
                 harness: None,
+                template: None,
                 command: None,
                 args: None,
                 env: Default::default(),
