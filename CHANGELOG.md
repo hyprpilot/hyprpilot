@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.10.0](https://github.com/hyprpilot/hyprpilot/compare/v4.9.0...v4.10.0) (2026-11-30)
+
+
+### Features
+
+* **spawn:** add antigravity as an interactive-only provider ([#297](https://github.com/hyprpilot/hyprpilot/issues/297)) ([15a5f7a](https://github.com/hyprpilot/hyprpilot/commit/15a5f7a1b9f40cd0b147b6793a24e1165984ee78))
+
 ## [4.9.0](https://github.com/hyprpilot/hyprpilot/compare/v4.8.0...v4.9.0) (2026-11-30)
 
 
