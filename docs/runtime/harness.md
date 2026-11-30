@@ -133,6 +133,8 @@ Vendors mint their own session ids too — and hyprpilot captures one, because i
 
 The harness speaks the MCP Tasks extension **alongside** its own tools, never instead of them. A client that declares `io.modelcontextprotocol/tasks` **on protocol `2026-07-28` or later** gets a task handle from `spawn` / `session_send` and polls `tasks/get`; every other client gets exactly the result it always got. There is no config switch — the client's own declaration is the entire gate. A client on an older revision gets no task even if it declared the extension in `initialize`, as SEP-2663 requires, and its `tasks/*` calls are answered `-32021`, as for a client that never declared.
 
+Claude Code 2.1.332 in print mode (`claude -p`) declares the extension on discovery and listing but not on `tools/call`, so it receives the plain result.
+
 A task caller gets its task **when the turn starts**: `wait` is ignored in task mode, since blocking first would hand back a task for work already done. The task is minted from the turn's real state — a turn that already failed is minted `completed`, never `working`.
 
 ```jsonc
