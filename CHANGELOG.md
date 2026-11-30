@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.9.0](https://github.com/hyprpilot/hyprpilot/compare/v4.8.0...v4.9.0) (2026-11-30)
+
+
+### Features
+
+* **profiles:** expand profile templates from upstream model listings ([#298](https://github.com/hyprpilot/hyprpilot/issues/298)) ([2f2384d](https://github.com/hyprpilot/hyprpilot/commit/2f2384d1f95a10ffc269eed04037f0ea2db44b29))
+
 ## [4.8.0](https://github.com/hyprpilot/hyprpilot/compare/v4.7.0...v4.8.0) (2026-11-14)
 
 
