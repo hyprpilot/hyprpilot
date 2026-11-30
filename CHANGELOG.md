@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.11.0](https://github.com/hyprpilot/hyprpilot/compare/v4.10.0...v4.11.0) (2026-11-30)
+
+
+### Features
+
+* **profiles:** list antigravity models for templates ([#301](https://github.com/hyprpilot/hyprpilot/issues/301)) ([4c55c62](https://github.com/hyprpilot/hyprpilot/commit/4c55c6296828906012a1226be771ce175adcb00a))
+
 ## [4.10.0](https://github.com/hyprpilot/hyprpilot/compare/v4.9.0...v4.10.0) (2026-11-30)
 
 
