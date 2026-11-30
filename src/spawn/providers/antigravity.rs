@@ -28,6 +28,44 @@ use super::{
 
 const MODES: [&str; 3] = ["accept-edits", "auto", "plan"];
 
+/// Flags that hand agy a prompt or switch it into a scripted mode:
+/// print mode and its stream/schema companions, and `-i`, whose value is
+/// a first prompt typed by something other than the person at the TUI.
+const PROGRAMMATIC_FLAGS: [&str; 9] = [
+    "p",
+    "print",
+    "prompt",
+    "i",
+    "prompt-interactive",
+    "input-format",
+    "output-format",
+    "json-schema",
+    "print-timeout",
+];
+
+/// Refuse argv that would make hyprpilot drive agy rather than start it
+/// for a person to type into. agy parses flags with Go's `flag` package,
+/// so `-print`, `--p` and `-p=x` are all `-p`: names are compared with
+/// both dashes and any `=value` stripped. `acp` is the protocol server a
+/// client drives.
+pub(crate) fn refuse_programmatic(args: &[String]) -> Result<()> {
+    for arg in args {
+        let name = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'));
+        let refused = match name {
+            Some(name) => PROGRAMMATIC_FLAGS.contains(&name.split('=').next().unwrap_or(name)),
+            None => arg == "acp",
+        };
+        if refused {
+            bail!(
+                "antigravity profiles launch interactively only: `{arg}` would hand agy a prompt or drive it, \
+                 which Google's terms forbid a tool doing on a consumer sign-in"
+            );
+        }
+    }
+
+    Ok(())
+}
+
 pub(super) fn known_modes() -> Vec<&'static str> {
     MODES.to_vec()
 }
@@ -47,14 +85,15 @@ pub(super) fn build_antigravity(
              driving `agy` on a consumer sign-in. Launch the profile interactively instead"
         );
     }
-    let mut command = base_command(resolved);
-    let detect_args = combined_args(&command.args, &provider_args);
-    if prompt.is_some() || has_flag(&detect_args, "--print", Some("-p")) || has_flag(&detect_args, "--prompt", None) {
+    if prompt.is_some() {
         bail!(
             "antigravity profiles launch interactively only: Google's terms forbid wrapping headless `agy -p` \
              on a consumer sign-in. Drop --prompt/--file/piped stdin, or run `agy -p` yourself with an API key"
         );
     }
+    let mut command = base_command(resolved);
+    let detect_args = combined_args(&command.args, &provider_args);
+    refuse_programmatic(&detect_args)?;
 
     let resume_passed = has_flag(&detect_args, "--continue", Some("-c"))
         || has_flag(&detect_args, "--conversation", None)
@@ -321,6 +360,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(harness.to_string().contains("harness"), "{harness}");
+    }
+
+    /// Go's `flag` package reads `-print`, `--p` and `-p=x` as `-p`.
+    #[test]
+    fn refuses_every_spelling_of_a_prompt_or_scripted_mode() {
+        for args in [
+            vec!["-p", "x"],
+            vec!["-print"],
+            vec!["--p"],
+            vec!["-p=x"],
+            vec!["--prompt=x"],
+            vec!["-i", "x"],
+            vec!["--prompt-interactive", "x"],
+            vec!["--input-format", "stream-json"],
+            vec!["--output-format=json"],
+            vec!["acp"],
+        ] {
+            let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+            assert!(refuse_programmatic(&args).is_err(), "{args:?} must be refused");
+        }
+        let allowed: Vec<String> = ["--model", "m", "-c", "--mode=auto", "--add-dir", "/x"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        refuse_programmatic(&allowed).unwrap();
     }
 
     #[test]

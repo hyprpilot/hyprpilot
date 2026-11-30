@@ -1549,11 +1549,19 @@ no prompt flag falls through to the picker.
   Google's terms for consumer sign-in forbid another tool or agent
   driving `agy -p` (antigravity-cli#1493, staff reply 2026-11-12), and
   hyprpilot cannot tell an API-key login from a consumer one. The
-  builder bails on a prompt, a forwarded `-p`/`--print`/`--prompt`, or a
-  `HarnessProjection`, which covers `--prompt`, `--file`, piped stdin,
-  `-- -p`, `spawn` and `session_send` (`headless = true` on a TTY with
-  no prompt already fails earlier, generically). `list_profiles` drops
-  antigravity rows so it never offers a launch that always fails. The
+  builder bails on a prompt or a `HarnessProjection`, and
+  `refuse_programmatic` refuses any argv that hands agy a prompt or a
+  scripted mode — `p`/`print`/`prompt`/`i`/`prompt-interactive` and the
+  print-mode `input-format`/`output-format`/`json-schema`/`print-timeout`,
+  compared with dashes and `=value` stripped because agy's Go `flag`
+  parser reads `-print`, `--p` and `-p=x` as `-p` — plus the `acp`
+  subcommand. `spawn::prepare` refuses a CLI launch whose stdin is not a
+  terminal (the `-- <args>` escape hatch would otherwise hand agy the
+  pipe) and folds `[mcp.harness] enabled = false` over the profile, so an
+  agy session never holds the harness and cannot become an orchestrator.
+  `bare_command` (`hyprpilot run`) skips the builder, so it calls
+  `refuse_programmatic` itself. `list_profiles` drops antigravity rows, and
+  templates refuse it (listing would run `agy` from a tool). The
   `--add-dir` workspace is readable by the agent, bearer tokens
   included — documented in `docs/config/mcp.md`.
 

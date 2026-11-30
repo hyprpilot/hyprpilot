@@ -154,6 +154,20 @@ pub(crate) fn prepare(
         profile.mcp = Some(base);
     }
 
+    // agy runs only as a session a person drives: no pipe standing in for
+    // that person, and no harness through which agy would drive others.
+    if resolved.agent.provider == crate::config::AgentProvider::Antigravity {
+        if origin == LaunchOrigin::Cli && !stdin_is_tty {
+            bail!("antigravity profiles launch interactively only: stdin must be a terminal, not a pipe");
+        }
+        let no_harness: crate::config::McpConfig =
+            serde_json::from_value(serde_json::json!({ "harness": { "enabled": false } }))
+                .expect("a literal [mcp.harness] block parses");
+        let mut base = profile.mcp.take().unwrap_or_default();
+        base.merge(no_harness);
+        profile.mcp = Some(base);
+    }
+
     resolved.agent.cwd = resolve_launch_cwd(cwd, resolved.agent.cwd.take());
     if mode.is_some() {
         resolved.mode = mode;
@@ -291,6 +305,9 @@ fn bare_command(cfg: &Config, profile_id: Option<String>, args: Vec<String>) -> 
         None => select_profile_without_positional(cfg, std::io::stdin().is_terminal(), false, None, &[])?,
     };
     let (resolved, _profile) = resolve_into_instance_and_profile(cfg, Some(profile_id.as_str()), &[])?;
+    if resolved.agent.provider == crate::config::AgentProvider::Antigravity {
+        providers::refuse_programmatic_agy(&args)?;
+    }
     let mut command = providers::base_command(&resolved);
     command.args = args;
 
@@ -799,6 +816,23 @@ mod tests {
             Some("/accounts/work")
         );
         assert!(command.stdin_prompt.is_none() && command.temp_config.is_none());
+    }
+
+    /// `run` execs the profile's command with the caller's args and skips
+    /// the vendor builder, so it repeats agy's interactive-only gate.
+    #[test]
+    fn bare_command_refuses_a_prompt_for_antigravity_but_not_other_args() {
+        let mut cfg = cfg_with_profile_cwd();
+        cfg.agents.agents[0].provider = crate::config::AgentProvider::Antigravity;
+
+        assert!(bare_command(&cfg, Some("engineer".into()), vec!["-p".into(), "x".into()]).is_err());
+        assert!(bare_command(&cfg, Some("engineer".into()), vec!["acp".into()]).is_err());
+        assert_eq!(
+            bare_command(&cfg, Some("engineer".into()), vec!["update".into()])
+                .unwrap()
+                .args,
+            ["update"]
+        );
     }
 
     #[test]

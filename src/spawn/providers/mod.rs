@@ -36,6 +36,7 @@ use crate::resolve::profile::ResolvedProfile;
 
 mod amp;
 mod antigravity;
+pub(crate) use antigravity::refuse_programmatic as refuse_programmatic_agy;
 mod argv;
 mod claude;
 mod codex;
