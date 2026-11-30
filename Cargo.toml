@@ -33,11 +33,11 @@ directories = "6"
 garde = { version = "0.23", features = ["derive"] }
 globset = "0.4"
 regex = "1"
-# RFC 3339 formatting for the skills server's file timestamps. Already
-# compiled into every build as a transitive dep of `rmcp`, so making it
-# direct adds no crate and no build time. `clock` is deliberately off —
-# nothing here reads the wall clock, it only formats a `SystemTime`.
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+# RFC 3339 formatting for the skills server's file timestamps. jiff
+# because rmcp moved to it too (RUSTSEC-2026-0543 marks chrono
+# unmaintained), so with rmcp's `chrono` feature off chrono leaves the
+# graph entirely.
+jiff = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `serde_yaml` was archived by its author and publishes as
@@ -54,13 +54,13 @@ toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "tracing-log"] }
 # Interactive profile picker.
-nucleo-picker = "0.12.2"
+nucleo-picker = "0.14.0"
 path-absolutize = "4.0.1"
 merge = { version = "0.2.0", features = ["derive"] }
-# Skills MCP server. `transport-io` adds the stdio transport on top of the
-# default `server` + `macros` + `base64`. Used by `hyprpilot mcp serve`.
+# Skills MCP server. Default features off to drop `chrono`; `transport-io`
+# adds the stdio transport on top of `server` + `macros` + `base64`. Used by `hyprpilot mcp serve`.
 # The `http` feature adds `transport-streamable-http-server` on top.
-rmcp = { version = "3.9", features = ["transport-io"] }
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "base64", "transport-io"] }
 # `--transport http` only. rmcp ships the protocol half as a
 # `tower_service::Service` and binds no socket of its own - every
 # `TcpListener` in its source is test code and its only axum dependency
@@ -82,7 +82,7 @@ tempfile = "3"
 # only offers SIGKILL), and `PR_SET_PDEATHSIG` — the kernel-level
 # guarantee that a session dies with the sidecar even under SIGKILL or
 # the release profile's `panic = "abort"`.
-nix = { version = "0.31", features = ["process", "signal"] }
+nix = { version = "0.32", features = ["process", "signal"] }
 # `CancellationToken` — the type rmcp hands us on `RequestContext.ct`,
 # tripped when the client cancels a request. It is what ends an
 # unbounded `session_read` follow, so the agent decides when to stop
@@ -92,14 +92,12 @@ tokio-util = "0.7"
 # sidecars (two servers both mint `…-1`), which is harmless only while
 # the namespaces never meet — a v4 UUID is unique without coordination.
 uuid = { version = "1", features = ["v4"] }
-# Skill-root watcher for `hyprpilot mcp skills`. Pins `notify` 8.2 and
+# Skill-root watcher for `hyprpilot mcp skills`. Pins `notify` 9 and
 # collapses an editor's write-temp-then-rename and a `git checkout`
 # storm into one event per final path, so the sidecar rescans once per
-# quiet window instead of once per inotify event. `notify` 9 is still a
-# release candidate; revisit it for the kernel-level `EventKindMask`
-# filtering that would drop the OPEN/CLOSE noise the relevance filter
-# discards by hand today.
-notify-debouncer-full = "0.7"
+# quiet window instead of once per inotify event. Its default backend
+# config masks access events (`EventKindMask::CORE`) in the kernel.
+notify-debouncer-full = "0.8"
 
 # Outbound HTTP for `hyprpilot mcp passthrough`, which POSTs every tool
 # call to the url the captain declared. rustls so an `https` upstream
@@ -110,16 +108,16 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Skill discovery and bundle walks. ripgrep's walker, so hidden entries
 # and `.gitignore`d trees (a script's `.venv`, `__pycache__`) never become
 # skills or served files without a second, hand-rolled filter.
-ignore = "0.4.34"
+ignore = "0.4.35"
 # SEP-2640 resource digests (`sha256:<hex>`), which a host verifies every
 # served skill file against.
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 # Shell completion. `unstable-dynamic` is the engine that calls the
 # binary back per `<Tab>`: profile ids depend on the config overlays on
 # the line being completed, which a script generated ahead of time
 # cannot know.
 # Pinned: `unstable-dynamic` is outside semver and `completion::Zsh` rewrites its template.
-clap_complete = { version = "=4.6.11", features = ["unstable-dynamic"] }
+clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
 
 [dev-dependencies]
 tempfile = "3"

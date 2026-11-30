@@ -589,7 +589,9 @@ all SIXTEEN `with_ttl_ms` sites: `tools/list` on each server, plus
 two indexes and its session views — thirteen of which take the
 transport's ttl and three of which are already `0` or computed). rmcp
 adds `resultType: "complete"` to all of them ONLY for a peer at
-`2026-07-28` or later.
+`2026-07-28` or later, and since 3.12 (rust-sdk #1470) STRIPS the cache
+hints for an older peer — except on `resources/directory/read`, which
+its strip list does not cover.
 `2026-07-28` makes them REQUIRED — `ListToolsResult extends
 PaginatedResult, CacheableResult`, and `CacheableResult` declares both
 without `?` — while rmcp models them `Option` for back-compat. Before
@@ -599,15 +601,13 @@ and a client validating the revision it negotiated rejected the listing:
 `connected` with NO TOOLS AT ALL (Claude Code 2.2.x hit exactly this).
 rmcp now back-fills a missing pair (`fill_missing_cache_hints`, rust-sdk
 #1308), but only for a `2026-07-28` peer and only as `0` / `private`, so
-the stamps stay: they carry the 24h stdio ttl below, and the hints an
-older peer gets.
+the stamps stay: they carry the 24h stdio ttl below.
 
 `ttlMs` is **24h — longer than any sidecar lives**, so a client that
 honours it never re-fetches on a timer; every real change arrives as a
 notification instead. That is only honest because the invalidation is
 real, which is the next bullet. `private` because these results are
-scoped to one captain's config. Emitting both at older revisions is
-harmless — the spec's `Result` is an open map. The earlier per-server
+scoped to one captain's config. The earlier per-server
 split (harness opts in, the other two capped) was wrong in the
 direction that matters: the revision's requirements land on
 `tools/list`, which every server serves, so excluding two of them hid
@@ -655,10 +655,14 @@ URI. A shared reference is also served as a file of every citing skill
 other bundle file: the copy's URI and the citing skill are updated. A changed prompt fires `prompts/list_changed` (MCP has no
 per-prompt update, so a body edit IS a list change) plus `updated` for
 its `hyprpilot://prompts/<name>`. A file shared by a skill and the skill
-nested in it is one path, announced once. The watcher drops `Access`
-events (opens and closes): the rescan's own walk OPENS every watched
-directory, so counting them armed the next rescan every quiet window,
-forever. Changes under hidden entries never signal either.
+nested in it is one path, announced once. The watcher never sees `Access`
+events (opens and closes): notify-debouncer-full 0.8 masks them in the
+backend (`EventKindMask::CORE`), and they must stay masked because the
+rescan's own walk OPENS every watched directory, so counting them armed
+the next rescan every quiet window, forever. A directory named by two
+roots is watched ONCE, recursive if either wants it: notify 9 replaces a
+path's settings on a second `watch`, so a prompt dir that is also a
+skills root silently demoted the recursive watch. Changes under hidden entries never signal either.
 Both callers reach the wire only through `announce()`, so the watcher
 and the tool cannot drift into announcing different things for one
 delta. On the harness, a turn
@@ -835,6 +839,10 @@ Skills reach the agent **only** through the skills server.
   caps a server at 100 skills). opencode, Codex and Hermes implement no
   SEP-2640 — the TOOLS remain the universal path. A bundle past the SEP
   limits (512 files / 16 MiB, `wire_files::MAX_*`) is not served.
+  rmcp 3.10's own `SkillCatalog` (`skills-fs`) is NOT a replacement: one
+  root, no include/ignore, no `.gitignore`, no references, no
+  per-request filter, no rescan delta, and it lists a nested skill's
+  files under every ancestor rather than the most specific owner.
   Resources listed: `hyprpilot://skills` (the catalogue index),
   `skill://<path>/SKILL.md` per skill, `hyprpilot://prompts/<name>` per
   prompt. Readable but never listed: every other bundle file and each
@@ -1280,7 +1288,10 @@ drive hyprpilot profiles: `list_profiles` (discovery), `spawn`,
   refused launch stays a `tool_error`, because a task id for work that
   never started can never resolve. The one ungated part is the
   `extensions` key in `initialize`, which is required for `tasks/*` to
-  route at all and is ignored by clients that do not know it.
+  route at all and is ignored by clients that do not know it. Claude
+  Code 2.1.332 (`claude -p`, observed 2026-11-30) declares the extension
+  on `server/discover` and `tools/list` but NOT on `tools/call`, so it
+  gets the plain result; its task client sits behind its own flag.
 - **A task names a TURN, not a session** (`task_id` = `<handle>:<turn>`).
   The spec makes `completed`/`failed`/`cancelled` terminal, while a
   session handle is reused across turns and cycles `exited → running →

@@ -467,7 +467,8 @@ mod tests {
         );
         let listing = &replies[&1]["result"];
         assert_eq!(listing["tools"][0]["name"], "decide");
-        assert!(listing["ttlMs"].is_number() && listing["cacheScope"].is_string());
+        // A 2025-11-25 peer never sees cache hints: rmcp strips them below 2026-07-28.
+        assert!(listing.get("ttlMs").is_none() && listing.get("cacheScope").is_none());
         assert_eq!(replies[&2]["result"]["content"][0]["text"], "forwarded");
     }
 }

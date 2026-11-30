@@ -13,7 +13,7 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 
 /// Format an instant as an RFC 3339 UTC string (`2026-08-11T14:28:59Z`).
@@ -21,10 +21,13 @@ use serde_json::{Map, Value};
 /// The consumer is a language model, so a readable instant beats an
 /// epoch integer it has to convert before it can reason about staleness.
 /// Second precision: sub-second resolution says nothing useful about a
-/// file an author edits by hand.
+/// file an author edits by hand. `None` for an instant outside jiff's
+/// range (years -9999..=9999), which no real mtime reaches.
 #[must_use]
-pub fn rfc3339(time: SystemTime) -> String {
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true)
+pub fn rfc3339(time: SystemTime) -> Option<String> {
+    Timestamp::try_from(time)
+        .ok()
+        .map(|ts| ts.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 /// Size and timestamps for one file, from a single `metadata` call.
@@ -68,8 +71,8 @@ impl FileStat {
         let modified = meta.modified().ok();
         Self {
             size: Some(meta.len()),
-            modified: modified.map(rfc3339),
-            created: meta.created().ok().map(rfc3339),
+            modified: modified.and_then(rfc3339),
+            created: meta.created().ok().and_then(rfc3339),
             raw_modified: modified,
         }
     }
@@ -98,10 +101,10 @@ mod tests {
 
     #[test]
     fn formats_the_epoch_and_a_known_instant_as_utc() {
-        assert_eq!(rfc3339(SystemTime::UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(SystemTime::UNIX_EPOCH).as_deref(), Some("1970-01-01T00:00:00Z"));
         // `date -u -d @1786458539` => 2026-08-11T14:28:59Z.
         let known = SystemTime::UNIX_EPOCH + Duration::from_secs(1_786_458_539);
-        assert_eq!(rfc3339(known), "2026-08-11T14:28:59Z");
+        assert_eq!(rfc3339(known).as_deref(), Some("2026-08-11T14:28:59Z"));
     }
 
     /// A leap day is the classic off-by-one in hand-rolled civil-date
@@ -110,7 +113,7 @@ mod tests {
     fn handles_a_leap_day() {
         // 1709164800 = 2024-02-29T00:00:00Z.
         let leap = SystemTime::UNIX_EPOCH + Duration::from_secs(1_709_164_800);
-        assert_eq!(rfc3339(leap), "2024-02-29T00:00:00Z");
+        assert_eq!(rfc3339(leap).as_deref(), Some("2024-02-29T00:00:00Z"));
     }
 
     /// Sub-second precision is truncated, not rounded up — a file
@@ -118,7 +121,7 @@ mod tests {
     #[test]
     fn truncates_rather_than_rounds_subsecond_precision() {
         let t = SystemTime::UNIX_EPOCH + Duration::from_millis(1_786_458_539_999);
-        assert_eq!(rfc3339(t), "2026-08-11T14:28:59Z");
+        assert_eq!(rfc3339(t).as_deref(), Some("2026-08-11T14:28:59Z"));
     }
 
     #[test]

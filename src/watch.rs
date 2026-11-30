@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use notify_debouncer_full::notify::{self, Event, EventKind, RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::notify::{self, Event, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -252,9 +252,17 @@ pub fn arm(roots: &[WatchRoot], debounce: Duration) -> Armed {
         }
     };
 
+    // notify 9 replaces a path's settings when it is watched again, so a
+    // prompt dir that is also a skills root would turn the recursive watch
+    // non-recursive. One registration per dir, recursive if any root wants it.
     let mut armed_any = false;
-    for root in armable {
-        let mode = if root.recursive {
+    let mut registered: Vec<(&Path, WatchState)> = Vec::new();
+    for root in &armable {
+        if registered.iter().any(|(dir, _)| *dir == root.dir) {
+            continue;
+        }
+        let recursive = armable.iter().any(|r| r.dir == root.dir && r.recursive);
+        let mode = if recursive {
             RecursiveMode::Recursive
         } else {
             RecursiveMode::NonRecursive
@@ -273,6 +281,14 @@ pub fn arm(roots: &[WatchRoot], debounce: Duration) -> Armed {
                 }
             }
         };
+        registered.push((&root.dir, state));
+    }
+    for root in armable {
+        let state = registered
+            .iter()
+            .find(|(dir, _)| *dir == root.dir)
+            .map(|(_, state)| state.clone())
+            .expect("every armable dir was registered above");
         status.roots.push(RootWatch {
             dir: root.dir.clone(),
             state,
@@ -328,12 +344,6 @@ fn relevant(event: &Event, roots: &[WatchRoot]) -> bool {
     if event.need_rescan() {
         return true;
     }
-    // An open, a read or a close changes nothing — a write also arrives
-    // as `Create` / `Modify` — and a walk of the tree (the consumer's
-    // own rescan included) opens every directory in it.
-    if matches!(event.kind, EventKind::Access(_)) {
-        return false;
-    }
     // Any path suffices: a rename out of a hidden scratch file into a
     // live one is a change to the live one.
     event
@@ -365,6 +375,7 @@ fn classify(err: &notify::Error) -> Degradation {
 mod tests {
     use super::*;
     use notify_debouncer_full::notify::event::Flag;
+    use notify_debouncer_full::notify::EventKind;
 
     fn root(dir: &str) -> WatchRoot {
         WatchRoot {
@@ -516,16 +527,59 @@ mod tests {
     }
 
     /// The consumer's own rescan walks the tree, and a walk OPENS every
-    /// directory in it — were opens relevant, each rescan would arm the
+    /// directory in it — were opens delivered, each rescan would arm the
     /// next one, every quiet window, forever.
-    #[test]
-    fn an_access_event_is_never_relevant() {
-        let roots = [root("/skills")];
-        let open = Event::new(EventKind::Access(notify::event::AccessKind::Open(
-            notify::event::AccessMode::Any,
-        )))
-        .add_path(PathBuf::from("/skills/alpha"));
-        assert!(!relevant(&open, &roots));
+    #[tokio::test]
+    async fn walking_a_watched_tree_never_signals() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("alpha")).unwrap();
+        std::fs::write(dir.path().join("alpha/SKILL.md"), "body").unwrap();
+        let mut armed = arm(
+            &[WatchRoot {
+                dir: dir.path().to_path_buf(),
+                watch: true,
+                recursive: true,
+            }],
+            Duration::from_millis(50),
+        );
+
+        for entry in std::fs::read_dir(dir.path().join("alpha")).unwrap() {
+            std::fs::read(entry.unwrap().path()).unwrap();
+        }
+
+        let quiet = tokio::time::timeout(Duration::from_millis(500), armed.signals.recv()).await;
+        assert!(quiet.is_err(), "a read-only walk signalled: {quiet:?}");
+    }
+
+    /// A prompt dir that is also a skills root must not demote the
+    /// recursive watch: an edit two levels down still signals.
+    #[tokio::test]
+    async fn a_dir_named_by_two_roots_stays_recursive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("group/alpha")).unwrap();
+        let mut armed = arm(
+            &[
+                WatchRoot {
+                    dir: dir.path().to_path_buf(),
+                    watch: true,
+                    recursive: true,
+                },
+                WatchRoot {
+                    dir: dir.path().to_path_buf(),
+                    watch: true,
+                    recursive: false,
+                },
+            ],
+            Duration::from_millis(50),
+        );
+        assert_eq!(armed.status.roots.len(), 2);
+
+        std::fs::write(dir.path().join("group/alpha/SKILL.md"), "body").unwrap();
+
+        let signal = tokio::time::timeout(Duration::from_secs(5), armed.signals.recv())
+            .await
+            .expect("nested edit did not signal");
+        assert_eq!(signal, Some(WatchSignal::Changed));
     }
 
     /// A hidden tree must not wake the consumer at all - the filter runs
