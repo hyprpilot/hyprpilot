@@ -13,7 +13,7 @@
 hyprpilot is a config-driven, fire-and-exec launcher for terminal coding agents — a single Rust binary. No daemon, no socket, no UI.
 
 - Resolves a **profile** from layered TOML / JSON / YAML config (compiled defaults → global config → named config-layer), folding root `[[patches]]` and ad-hoc `--with-config` overlays.
-- Projects the profile's model / effort / mode / system-prompt / MCP catalogue / tool-policy onto the chosen vendor's **native** CLI — `claude`, `codex`, `opencode`, or `amp`.
+- Projects the profile's model / effort / mode / system-prompt / MCP catalogue / tool-policy onto the chosen vendor's **native** CLI — `claude`, `codex`, `opencode`, `amp`, or `agy` (Antigravity).
 - Expands profile **templates** into one profile per model (and effort) the vendor lists, cached and refreshed weekly.
 - `exec()`s into that vendor CLI, replacing its own process, after optionally renaming the tmux window / zellij tab.
 

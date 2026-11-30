@@ -24,8 +24,15 @@ pub(crate) struct UpstreamModel {
 }
 
 pub(super) fn list(resolved: &ResolvedProfile) -> Result<Vec<UpstreamModel>> {
+    let provider = resolved.agent.provider;
+    if !provider.capabilities().lists_models {
+        bail!(
+            "{} templates are not supported: hyprpilot has no model listing for it",
+            provider.wire_id()
+        );
+    }
     let command = base_command(resolved);
-    match resolved.agent.provider {
+    match provider {
         AgentProvider::ClaudeCode => {
             let dir = command
                 .env
@@ -50,7 +57,9 @@ pub(super) fn list(resolved: &ResolvedProfile) -> Result<Vec<UpstreamModel>> {
         // `--standalone`, or the listing attaches to (or starts) opencode's
         // shared background service, which carries some other client's env.
         AgentProvider::OpenCode => Ok(parse_opencode(&run(&command, &["models", "--standalone"])?)),
-        AgentProvider::Amp => bail!("amp templates are not supported: hyprpilot does not project `model` for amp"),
+        AgentProvider::Amp | AgentProvider::Antigravity => {
+            unreachable!("guarded by capabilities().lists_models")
+        }
     }
 }
 

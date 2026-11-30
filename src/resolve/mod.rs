@@ -30,7 +30,7 @@ pub struct ProfileSummary {
     pub id: String,
     pub agent: String,
     /// The agent's vendor wire id (`claude-code` / `codex` /
-    /// `opencode`). Distinct from `agent`, which is the `[[agents]]`
+    /// `opencode` / `amp` / `antigravity`). Distinct from `agent`, which is the `[[agents]]`
     /// entry id — an agent named `fast` says nothing about which CLI
     /// it drives, and the MCP harness needs the vendor to know how to
     /// read the session back.

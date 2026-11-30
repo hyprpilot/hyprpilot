@@ -1,4 +1,6 @@
-//! Launch-scoped temp-config lifecycle + reaper.
+//! Launch-scoped temp-config lifecycle + reaper — a 0600 file for a
+//! vendor that takes a config path, or a 0700 directory for one that
+//! reads its config from a folder (antigravity's `--add-dir`).
 //!
 //! Claude's `--mcp-config` takes a PATH, and the JSON that path points
 //! at carries expanded MCP header secrets (bearer tokens). Writing it
@@ -31,16 +33,8 @@ pub(crate) fn write_launch_temp_config(label: &str, config: &str) -> Result<Temp
     // before writing the new file (K-750 item 7).
     reap_stale_temp_configs();
 
-    let path = launch_temp_path("mcp", "json");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&path)
+    let path = launch_temp_path("mcp", ".json");
+    let mut file = create_owner_only(&path)
         .with_context(|| format!("{label}: create owner-only temp config at {}", path.display()))?;
     let guard = TempConfig(path);
     file.write_all(config.as_bytes())
@@ -49,7 +43,67 @@ pub(crate) fn write_launch_temp_config(label: &str, config: &str) -> Result<Temp
     Ok(guard)
 }
 
-/// A launch-scoped temp config, unlinked when dropped.
+/// Write a launch-scoped DIRECTORY of owner-only files, for a vendor
+/// that reads its config from a folder rather than a path flag. The
+/// directory is 0700 and each file 0600 from creation, for the same
+/// bearer-token reason as [`write_launch_temp_config`]; `files` are
+/// paths relative to the directory.
+pub(crate) fn write_launch_temp_dir(label: &str, files: &[(&str, &str)]) -> Result<TempConfig> {
+    use std::io::Write;
+
+    reap_stale_temp_configs();
+
+    let path = launch_temp_path("workspace", "");
+    create_owner_only_dir(&path)
+        .with_context(|| format!("{label}: create owner-only temp dir at {}", path.display()))?;
+    let guard = TempConfig(path);
+    for (relative, contents) in files {
+        let file_path = guard.path().join(relative);
+        if let Some(parent) = file_path.parent().filter(|parent| !parent.exists()) {
+            create_owner_only_dir(parent)
+                .with_context(|| format!("{label}: create owner-only dir at {}", parent.display()))?;
+        }
+        create_owner_only(&file_path)
+            .and_then(|mut file| file.write_all(contents.as_bytes()))
+            .with_context(|| format!("{label}: write {}", file_path.display()))?;
+    }
+
+    Ok(guard)
+}
+
+fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    options.open(path)
+}
+
+fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+
+    builder.create(path)
+}
+
+/// Remove a launch temp entry, file or directory alike.
+fn remove_launch_temp(path: &Path) -> std::io::Result<()> {
+    if path.symlink_metadata()?.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+/// A launch-scoped temp config file or directory, removed when dropped.
 #[derive(Debug)]
 pub(crate) struct TempConfig(PathBuf);
 
@@ -61,7 +115,7 @@ impl TempConfig {
 
 impl Drop for TempConfig {
     fn drop(&mut self) {
-        match std::fs::remove_file(&self.0) {
+        match remove_launch_temp(&self.0) {
             Ok(()) => tracing::debug!(path = %self.0.display(), "cli: removed launch temp config"),
             Err(err) => tracing::debug!(%err, path = %self.0.display(), "cli: removing launch temp config failed"),
         }
@@ -75,7 +129,7 @@ impl Drop for TempConfig {
 /// reboot's tmp survival) still get cleaned up.
 const STALE_TEMP_CONFIG_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// Best-effort reap of orphaned `hyprpilot-mcp-*.json` temp configs
+/// Best-effort reap of orphaned launch temp configs and directories
 /// older than [`STALE_TEMP_CONFIG_TTL`]. Every failure — unreadable
 /// dir, un-stat-able entry, unlink error — logs at `debug` and is
 /// swallowed: reaping must NEVER abort a launch. Called before each
@@ -107,31 +161,31 @@ fn reap_stale_temp_configs() {
             continue;
         }
         let path = entry.path();
-        match std::fs::remove_file(&path) {
-            Ok(()) => tracing::debug!(path = %path.display(), "cli: temp reaper: removed stale MCP config"),
+        match remove_launch_temp(&path) {
+            Ok(()) => tracing::debug!(path = %path.display(), "cli: temp reaper: removed stale launch temp entry"),
             Err(err) => tracing::debug!(%err, path = %path.display(), "cli: temp reaper: remove failed; skipping"),
         }
     }
 }
 
-/// A file name matches the launch-scoped MCP config shape
-/// `hyprpilot-mcp-<pid>-<nanos>.json` written by
-/// [`write_launch_temp_config`] via [`launch_temp_path`].
+/// A name matches a launch temp entry: `hyprpilot-mcp-<pid>-<nanos>.json`
+/// from [`write_launch_temp_config`] or `hyprpilot-workspace-<pid>-<nanos>`
+/// from [`write_launch_temp_dir`].
 fn is_reapable_temp_config(name: &str) -> bool {
-    name.starts_with("hyprpilot-mcp-") && name.ends_with(".json")
+    (name.starts_with("hyprpilot-mcp-") && name.ends_with(".json")) || name.starts_with("hyprpilot-workspace-")
 }
 
 /// A per-launch unique temp path under the OS temp dir. The `(pid,
 /// nanos)` pair makes collisions between concurrent launches
 /// vanishingly unlikely, and `create_new` on the open turns any
 /// residual collision into a hard error rather than a clobber.
-fn launch_temp_path(kind: &str, ext: &str) -> PathBuf {
+fn launch_temp_path(kind: &str, suffix: &str) -> PathBuf {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    std::env::temp_dir().join(format!("hyprpilot-{kind}-{}-{nanos}.{ext}", std::process::id()))
+    std::env::temp_dir().join(format!("hyprpilot-{kind}-{}-{nanos}{suffix}", std::process::id()))
 }
 
 #[cfg(test)]
@@ -139,9 +193,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reapable_predicate_matches_only_launch_mcp_configs() {
+    fn reapable_predicate_matches_only_launch_temp_entries() {
         assert!(is_reapable_temp_config("hyprpilot-mcp-123-456.json"));
         assert!(!is_reapable_temp_config("hyprpilot-mcp-123-456.txt"));
+        assert!(is_reapable_temp_config("hyprpilot-workspace-123-456"));
         assert!(!is_reapable_temp_config("hyprpilot-other-123.json"));
         assert!(!is_reapable_temp_config("unrelated.json"));
     }
@@ -189,5 +244,24 @@ mod tests {
         drop(config);
 
         assert!(!path.exists(), "dropping the guard must remove the temp config");
+    }
+
+    #[test]
+    fn temp_dir_is_owner_only_and_removed_on_drop() {
+        let dir = write_launch_temp_dir("test", &[("AGENTS.md", "rules"), (".agents/mcp_config.json", "{}")]).unwrap();
+        let path = dir.path().to_path_buf();
+        assert_eq!(std::fs::read_to_string(path.join("AGENTS.md")).unwrap(), "rules");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o700);
+            assert_eq!(mode(&path.join(".agents")), 0o700);
+            assert_eq!(mode(&path.join(".agents/mcp_config.json")), 0o600);
+        }
+
+        drop(dir);
+
+        assert!(!path.exists(), "dropping the guard must remove the whole temp dir");
     }
 }

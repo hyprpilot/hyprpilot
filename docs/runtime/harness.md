@@ -51,7 +51,7 @@ mcp:
 
 ## Which profiles it can drive
 
-The harness runs **only the profiles you nominate.** A profile is available when it declares a `harness` block; without one it is absent from `list_profiles` and refused by `spawn` / `session_send`:
+The harness runs **only the profiles you nominate.** A profile is available when it declares a `harness` block; without one it is absent from `list_profiles` and refused by `spawn` / `session_send`. An **antigravity** profile is refused even with the block, because Google's terms for consumer sign-in forbid an agent driving `agy`:
 
 ```yaml
 profiles:

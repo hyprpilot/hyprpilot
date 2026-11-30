@@ -11,9 +11,12 @@
 //! - [`opencode`] — `opencode --standalone`, `OPENCODE_CONFIG_CONTENT`
 //!   env + `run` subcommand.
 //! - [`amp`] — `amp` `--mode` / by-path `--mcp-config` + `--execute`.
+//! - [`antigravity`] — `agy` flags + an `--add-dir` workspace carrying
+//!   `AGENTS.md` and `.agents/mcp_config.json`; interactive only.
 //! - [`argv`] — flag-detection predicates shared by every builder.
-//! - [`temp`] — the launch-scoped 0600 temp-config guard + reaper
-//!   backing claude's and amp's by-path `--mcp-config`.
+//! - [`temp`] — the launch-scoped owner-only temp guard + reaper backing
+//!   claude's and amp's by-path `--mcp-config` and antigravity's
+//!   `--add-dir` workspace.
 //!
 //! This module keeps the dispatch, the `exec` handoff (with its
 //! secret-tiered tracing + argv redaction), the infallible
@@ -32,6 +35,7 @@ use crate::mcp::{project_transport, MCPDefinition, McpTransport};
 use crate::resolve::profile::ResolvedProfile;
 
 mod amp;
+mod antigravity;
 mod argv;
 mod claude;
 mod codex;
@@ -153,6 +157,25 @@ pub(crate) fn build_command(
             resume,
             harness,
         ),
+        AgentProvider::Antigravity => antigravity::build_antigravity(
+            resolved,
+            system_prompt,
+            mcp_defs,
+            provider_args,
+            prompt,
+            resume,
+            harness,
+        ),
+    }
+}
+
+/// Refuse argv that would make hyprpilot drive a vendor it may only
+/// start for a person (`!capabilities().driven`). The argv rules are the
+/// vendor's own flag names, so they live with its builder.
+pub(crate) fn refuse_driving_args(provider: AgentProvider, args: &[String]) -> Result<()> {
+    match provider {
+        AgentProvider::Antigravity => antigravity::refuse_programmatic(args),
+        AgentProvider::ClaudeCode | AgentProvider::Codex | AgentProvider::OpenCode | AgentProvider::Amp => Ok(()),
     }
 }
 
@@ -164,6 +187,7 @@ pub(crate) fn build_command(
 pub(crate) fn known_modes(provider: AgentProvider) -> Vec<&'static str> {
     match provider {
         AgentProvider::Codex => codex::known_modes(),
+        AgentProvider::Antigravity => antigravity::known_modes(),
         AgentProvider::ClaudeCode | AgentProvider::OpenCode | AgentProvider::Amp => Vec::new(),
     }
 }

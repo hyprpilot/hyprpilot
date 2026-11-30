@@ -221,7 +221,7 @@ profiles:
 | `codex`       | `codex debug models`, models marked `visibility: list`                                                                                                         | `supported_reasoning_levels` |
 | `opencode`    | `opencode models --standalone`, one `provider/model` per line                                                                                                  | none                         |
 
-Claude Code writes its catalog only after that account has run `claude` once, so a fresh account needs one `CLAUDE_CONFIG_DIR=<dir> claude` first; the catalog is Claude Code's internal format, so a change to it fails the sync rather than guessing. Codex without a login lists its bundled models and exits successfully — run `hyprpilot profiles --sync` after `codex login`. `amp` templates are refused: hyprpilot does not project `model` for amp.
+Claude Code writes its catalog only after that account has run `claude` once, so a fresh account needs one `CLAUDE_CONFIG_DIR=<dir> claude` first; the catalog is Claude Code's internal format, so a change to it fails the sync rather than guessing. Codex without a login lists its bundled models and exits successfully — run `hyprpilot profiles --sync` after `codex login`. `amp` templates are refused: hyprpilot does not project `model` for amp. `antigravity` templates are refused too, because listing its models would mean hyprpilot running `agy` itself.
 
 ### Sync and cache
 
@@ -234,7 +234,7 @@ Listings are cached per account in `$XDG_CACHE_HOME/hyprpilot/models/` (`~/.cach
 
 ## Headless
 
-`headless: true` forces the profile to launch **non-interactively** — hyprpilot buffers stdin as the prompt and projects the vendor's one-shot invocation (`claude --print` / `codex exec` / `opencode run` / `amp --execute`), then the vendor exits:
+`headless: true` forces the profile to launch **non-interactively** — hyprpilot buffers stdin as the prompt and projects the vendor's one-shot invocation (`claude --print` / `codex exec` / `opencode run` / `amp --execute`; an antigravity profile refuses it), then the vendor exits:
 
 ```yaml
 profiles:

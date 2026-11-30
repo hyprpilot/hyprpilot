@@ -75,11 +75,11 @@ hyprpilot engineer --resume-last         # straight back into the most recent on
 hyprpilot engineer --resume=<session-id> # a specific session
 ```
 
-| Intent        | `claude`        | `codex`         | `opencode`       | `amp`                     |
-| ------------- | --------------- | --------------- | ---------------- | ------------------------- |
-| Picker        | `--resume`      | `resume`        | **unsupported**  | `threads continue`        |
-| Most recent   | `--continue`    | `resume --last` | `--continue`     | `threads continue --last` |
-| By session id | `--resume <id>` | `resume <id>`   | `--session <id>` | `threads continue <id>`   |
+| Intent        | `claude`        | `codex`         | `opencode`       | `amp`                     | `agy`                 |
+| ------------- | --------------- | --------------- | ---------------- | ------------------------- | --------------------- |
+| Picker        | `--resume`      | `resume`        | **unsupported**  | `threads continue`        | **unsupported**       |
+| Most recent   | `--continue`    | `resume --last` | `--continue`     | `threads continue --last` | `--continue`          |
+| By session id | `--resume <id>` | `resume <id>`   | `--session <id>` | `threads continue <id>`   | `--conversation <id>` |
 
 Two refusals, both loud rather than silent:
 
@@ -132,12 +132,13 @@ The full model / effort / mode / MCP / tool-policy projection — plus `--cwd`, 
 
 hyprpilot delivers the resolved prompt on the vendor's **stdin** where the vendor supports it, and as a positional argument otherwise:
 
-| Vendor     | Projected invocation               | Prompt delivery               |
-| ---------- | ---------------------------------- | ----------------------------- |
-| `claude`   | `claude --print` (prompt on stdin) | **stdin** (spawned, then EOF) |
-| `codex`    | `codex exec` (prompt on stdin)     | **stdin** (spawned, then EOF) |
-| `opencode` | `opencode run "<prompt>"`          | positional argument           |
-| `amp`      | `amp --execute` (prompt on stdin)  | **stdin** (spawned, then EOF) |
+| Vendor     | Projected invocation                                     | Prompt delivery               |
+| ---------- | -------------------------------------------------------- | ----------------------------- |
+| `claude`   | `claude --print` (prompt on stdin)                       | **stdin** (spawned, then EOF) |
+| `codex`    | `codex exec` (prompt on stdin)                           | **stdin** (spawned, then EOF) |
+| `opencode` | `opencode run "<prompt>"`                                | positional argument           |
+| `amp`      | `amp --execute` (prompt on stdin)                        | **stdin** (spawned, then EOF) |
+| `agy`      | **refused** — interactive only, stdin must be a terminal | —                             |
 
 For **claude**, **codex** and **amp**, hyprpilot spawns the vendor, writes the prompt to its stdin, and closes the pipe (EOF). This is deliberate: claude's `--allowedTools` / `--disallowedTools` are **variadic** flags that would greedily swallow a trailing positional prompt as a tool entry, and a positional never reaches the model; stdin has no such ambiguity. **opencode** has no stdin prompt support (its `run [message…]` is positional-only), so the prompt stays a positional argument there. The interactive (non-headless) path always `exec()`s, unchanged.
 

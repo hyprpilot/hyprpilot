@@ -734,6 +734,16 @@ impl Harness {
             .into_iter()
             .filter(|profile| self.delegates.allows(&profile.id))
             .filter(|profile| profile.harness_enabled || profile.error.is_some())
+            // `spawn` refuses a provider that may not be driven whatever its
+            // `harness` block says, so listing it would offer a launch that
+            // always fails.
+            .filter(|profile| {
+                cfg.agents
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == profile.agent)
+                    .is_none_or(|agent| agent.provider.capabilities().driven)
+            })
             .collect();
         let summary = profiles_table(&profiles, self.delegates.is_scoped());
 
