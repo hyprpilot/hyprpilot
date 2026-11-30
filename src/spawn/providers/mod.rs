@@ -294,7 +294,7 @@ fn spawn_with_stdin_prompt(
 /// [`SpawnCommand`], applying `~` + `${VAR}` expansion to each. Always
 /// succeeds — expansion failures warn and fall back to the raw value —
 /// so the per-vendor builders call it without a `?`.
-pub(super) fn base_command(resolved: &ResolvedProfile) -> SpawnCommand {
+pub(crate) fn base_command(resolved: &ResolvedProfile) -> SpawnCommand {
     let program = expand_value(&resolved.agent.command, "agents.command");
     let args = resolved
         .agent
@@ -417,7 +417,7 @@ pub(super) fn ensure_inline_size(label: &str, value: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-pub(super) mod fixtures {
+pub(crate) mod fixtures {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard};

@@ -511,6 +511,7 @@ mod tests {
             },
             profile: ProfileDefaults {
                 default: Some("engineer".into()),
+                template_refresh_days: None,
             },
             profiles: vec![ProfileConfig {
                 id: "engineer".into(),
@@ -524,6 +525,7 @@ mod tests {
                 cwd: Some(PathBuf::from("/configured")),
                 headless: None,
                 harness: None,
+                template: None,
                 command: None,
                 args: None,
                 env: Default::default(),

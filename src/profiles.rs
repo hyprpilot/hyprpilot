@@ -13,6 +13,20 @@ pub struct ProfilesArgs {
     /// Emit machine-readable JSON instead of a table.
     #[arg(long, default_value_t = false)]
     json: bool,
+    /// Re-list every template's models from its vendor now, whatever the
+    /// cache's age, and fail if any listing fails.
+    #[arg(long, default_value_t = false)]
+    sync: bool,
+}
+
+impl ProfilesArgs {
+    pub fn sync_policy(&self) -> crate::templates::SyncPolicy {
+        if self.sync {
+            crate::templates::SyncPolicy::Force
+        } else {
+            crate::templates::SyncPolicy::Auto
+        }
+    }
 }
 
 #[derive(Serialize)]

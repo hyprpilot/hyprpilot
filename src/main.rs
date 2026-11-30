@@ -6,6 +6,7 @@ mod paths;
 mod profiles;
 mod resolve;
 mod spawn;
+mod templates;
 mod watch;
 
 use std::path::PathBuf;
@@ -85,10 +86,12 @@ impl Cli {
     /// "config: loaded" line is emitted AFTER, so it honours that level
     /// (e.g. `--log-level error` / `[logging] level = "error"` suppress
     /// it along with every other info line).
-    fn load_config(&self) -> Result<config::Config> {
-        let loaded = config::load(self.config.as_deref(), &self.config_profiles, self.launch.cwd())?;
+    fn load_config(&self, sync: templates::SyncPolicy) -> Result<(config::Config, templates::Expanded)> {
+        let mut loaded = config::load(self.config.as_deref(), &self.config_profiles, self.launch.cwd())?;
+        logging::init(self.log_level, loaded.config.logging.level)?;
+        // After logging init, so a sync warning honours the configured level.
+        let expanded = templates::expand(&mut loaded.config, sync)?;
         let cfg = &loaded.config;
-        logging::init(self.log_level, cfg.logging.level)?;
         tracing::info!(
             config = ?self.config,
             config_profiles = ?self.config_profiles,
@@ -100,7 +103,7 @@ impl Cli {
         );
         loaded.log();
 
-        Ok(loaded.config)
+        Ok((loaded.config, expanded))
     }
 
     /// The layer selection, for the sidecars this launch injects.
@@ -131,8 +134,8 @@ fn main() -> Result<ExitCode> {
         // resolved vendor CLI.
         None => {
             cli.config_profiles = cli.launch.config_profiles(std::mem::take(&mut cli.config_profiles))?;
-            let cfg = cli.load_config()?;
-            cfg.validate()?;
+            let (cfg, expanded) = cli.load_config(templates::SyncPolicy::Auto)?;
+            expanded.validate(&cfg)?;
             let source = cli.config_source()?;
             spawn::run(cfg, cli.launch, source)
         }
@@ -144,8 +147,8 @@ fn main() -> Result<ExitCode> {
             // listing honors — the table reflects the same overlay a
             // launch would fold.
             cli.launch.reject_launch_only_args("profiles", true)?;
-            let cfg = cli.load_config()?;
-            cfg.validate()?;
+            let (cfg, expanded) = cli.load_config(args.sync_policy())?;
+            expanded.validate(&cfg)?;
             let patches = cli.launch.into_config_patches()?;
             profiles::run(cfg, patches, args)
         }
@@ -164,15 +167,15 @@ fn main() -> Result<ExitCode> {
             // report a failure as a tool error, preserving the
             // "invalid config must not kill the skills sidecar"
             // invariant above.
-            cli.load_config()?;
+            cli.load_config(templates::SyncPolicy::Never)?;
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(args.run(cli.config_source()?))?;
             Ok(ExitCode::SUCCESS)
         }
         Some(Command::Run(args)) => {
             cli.launch.reject_launch_only_args("run", false)?;
-            let cfg = cli.load_config()?;
-            cfg.validate()?;
+            let (cfg, expanded) = cli.load_config(templates::SyncPolicy::Auto)?;
+            expanded.validate(&cfg)?;
             spawn::run_bare(cfg, args)
         }
         // Printing the script must not depend on a valid config.

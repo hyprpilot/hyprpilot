@@ -172,9 +172,11 @@ impl CommandLine {
     }
 
     fn load(&self) -> Option<Config> {
-        let cfg = crate::config::load(self.config.as_deref(), &self.overlays, None)
+        let mut cfg = crate::config::load(self.config.as_deref(), &self.overlays, None)
             .ok()?
             .config;
+        // Cache only: a completer must never run a vendor.
+        crate::templates::expand(&mut cfg, crate::templates::SyncPolicy::Never).ok()?;
         cfg.validate().ok()?;
 
         Some(cfg)

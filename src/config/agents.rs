@@ -38,6 +38,31 @@ pub struct AgentsConfig {
 pub struct ProfileDefaults {
     #[garde(skip)]
     pub default: Option<String>,
+    /// Days a template's upstream model listing stays fresh before a
+    /// launch refreshes it. `0` refreshes only an empty cache.
+    #[garde(skip)]
+    #[serde(alias = "templateRefreshDays")]
+    pub template_refresh_days: Option<u64>,
+}
+
+/// `[profiles.template]` — expands one `[[profiles]]` entry into a
+/// profile per upstream model (and effort, when the id names
+/// `{effort}`). See `crate::templates`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileTemplate {
+    /// Required, so templating is always an explicit opt-in; `false`
+    /// drops the entry, which is how a patch switches a template off.
+    #[garde(skip)]
+    pub enabled: bool,
+    /// Globs over the upstream model id; absent or empty takes every model.
+    #[garde(skip)]
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Globs over the upstream model id; beats `include`.
+    #[garde(skip)]
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 /// One `[[agents]]` entry. No `permission_policy` on the agent —
@@ -219,6 +244,9 @@ pub struct ProfileConfig {
     /// profile.
     #[garde(dive)]
     pub harness: Option<ProfileHarnessConfig>,
+    /// Makes this entry a template — see [`ProfileTemplate`].
+    #[garde(dive)]
+    pub template: Option<ProfileTemplate>,
     /// When `Some`, REPLACES the base `[[agents]]` entry's `command`
     /// wholesale for this profile only.
     #[garde(inner(length(min = 1)))]
@@ -258,6 +286,15 @@ mod tests {
     /// Pin the seeded `[[agents]]` registry shape. If the seeded
     /// entries drift — wrong provider name, missing id, non-native
     /// command — this fires before a spawn `exec`s the wrong binary.
+    /// `templates::expand` `.expect()`s this leaf.
+    #[test]
+    fn defaults_seed_the_template_refresh_interval() {
+        let cfg: Config = toml::from_str(DEFAULTS).expect("defaults must parse");
+
+        assert_eq!(cfg.profile.template_refresh_days, Some(7));
+        assert_eq!(cfg.profile.default, None);
+    }
+
     #[test]
     fn defaults_populate_every_required_agent_field() {
         let cfg: Config = toml::from_str(DEFAULTS).expect("defaults must parse");
