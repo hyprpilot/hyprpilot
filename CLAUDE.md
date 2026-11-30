@@ -330,11 +330,9 @@ system_prompt = [
 A `[[profiles]]` entry with `template.enabled = true` (REQUIRED, so
 templating is an explicit opt-in; `false` drops the entry — how a patch
 switches one off) expands into one profile per upstream model, per
-effort level when the id names `{effort}`. The id needs `{model}` (full
-vendor id), `{name}` (after the last `/`, so `kilic/{name}` keeps
-`kilic/cheap`) or `{family}` (Claude's family, so `claude/{family}` keeps
-`claude/opus`; `{name}` elsewhere) — the placeholders exist so generated
-ids can match the ids patches, defaults and scripts already use. Expansion runs AFTER every layer folds and BEFORE `validate()`,
+effort level when the id names `{effort}`. The id needs `{model}`, which
+renders the vendor id after `template.filters`; there are deliberately no
+vendor-specific placeholders — a `rename` filter is the one way to shape an id. Expansion runs AFTER every layer folds and BEFORE `validate()`,
 at all three `config::load` callers, so launch, `profiles`, completion
 and the harness see one profile set. Crate root, not under `config/`,
 because it runs vendors.
@@ -359,8 +357,8 @@ because it runs vendors.
   (`resolve_effective_profile` on the literal brace id), but rendering
   uses the UNPATCHED entry — patches fold onto each generated id at
   resolve time, and folding them twice would duplicate list fields.
-- Listers (`upstream.rs`): claude reads the `main` section (one model
-  per family, which is what makes `{family}` unique) of the newest
+- Listers (`upstream.rs`): claude reads the `main` section (the current
+  model of each family, so a rename to the family is unique) of the newest
   `$CLAUDE_CONFIG_DIR/cache/model-catalog/*-cc.json` (Claude Code's
   internal catalog, captain's call: NO fallback — a missing file errors
   with the `CLAUDE_CONFIG_DIR=<dir> claude` bootstrap); codex runs
@@ -368,9 +366,12 @@ because it runs vendors.
   `models --standalone` (without it, it attaches to the shared service
   carrying another client's env). amp is refused (its model is not
   projected). Each run is bounded at 30 s with pipes drained on threads.
-- `template.rename` is an ordered list of `{ type, from, to }`; `type` is
-  the closed `RenameKind` enum, `replace` only (regex `replace_all`, `$1`
-  captures). Rules rewrite the rendered ID, never `model`, and an
+- `template.filters` is an ordered list of `TemplateFilter`, an internally
+  tagged enum (`type` required) so new filter kinds slot in without a
+  shape change. `rename { from, to }` is the only kind: regex
+  `replace_all` with `$1` captures, on the MODEL ID into what `{model}`
+  renders — never the template's own prefix or the effort suffix, never
+  `model` — so a filter only ever reasons about what the vendor sent. An
   invalid regex errors when the template is prepared.
 - Explicit ids beat generated ones; between templates the first wins
   with a warn. `Expanded::validate` adds "template(s) … expanded to no
