@@ -27,7 +27,8 @@ http = ["rmcp/transport-streamable-http-server", "dep:axum"]
 
 [dependencies]
 anyhow = "1"
-bytesize = "2.7.0"
+base64 = "0.23"
+bytesize = "2.9.0"
 clap = { version = "4.6", features = ["derive", "env"] }
 directories = "6"
 garde = { version = "0.23", features = ["derive"] }
@@ -60,7 +61,7 @@ merge = { version = "0.2.0", features = ["derive"] }
 # Skills MCP server. Default features off to drop `chrono`; `transport-io`
 # adds the stdio transport on top of `server` + `macros` + `base64`. Used by `hyprpilot mcp serve`.
 # The `http` feature adds `transport-streamable-http-server` on top.
-rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "base64", "transport-io"] }
+rmcp = { version = "3.15", default-features = false, features = ["server", "macros", "base64", "skill-digest", "transport-io"] }
 # `--transport http` only. rmcp ships the protocol half as a
 # `tower_service::Service` and binds no socket of its own - every
 # `TcpListener` in its source is test code and its only axum dependency
@@ -109,8 +110,6 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # and `.gitignore`d trees (a script's `.venv`, `__pycache__`) never become
 # skills or served files without a second, hand-rolled filter.
 ignore = "0.4.35"
-# SEP-2640 resource digests (`sha256:<hex>`), which a host verifies every
-# served skill file against.
 sha2 = "0.11.3"
 # Shell completion. `unstable-dynamic` is the engine that calls the
 # binary back per `<Tab>`: profile ids depend on the config overlays on

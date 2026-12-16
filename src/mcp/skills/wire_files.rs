@@ -14,8 +14,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use path_absolutize::Absolutize;
-use sha2::{Digest, Sha256};
+use rmcp::model::sha256_digest;
 use tracing::warn;
 
 /// SEP-2640 "Limits": what every conforming host must accept. A skill
@@ -76,27 +77,9 @@ impl BundleFile {
         std::str::from_utf8(&self.bytes).ok()
     }
 
-    /// Standard padded base64 of the bytes — the encoding a blob
-    /// resource carries. Hand-rolled: it is the only use, and none of the
-    /// crates in the tree export one.
     #[must_use]
     pub fn base64(&self) -> String {
-        const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::with_capacity(self.bytes.len().div_ceil(3) * 4);
-        for chunk in self.bytes.chunks(3) {
-            let n = chunk
-                .iter()
-                .enumerate()
-                .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
-            for i in 0..4 {
-                if i <= chunk.len() {
-                    out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
-                } else {
-                    out.push('=');
-                }
-            }
-        }
-        out
+        BASE64_STANDARD.encode(self.bytes.as_ref())
     }
 }
 
@@ -145,7 +128,7 @@ fn load_file(abs: PathBuf, rel: String, previous: &HashMap<PathBuf, BundleFile>)
         Some(old) if old.modified == modified && old.size() == meta.len() => Some(old.at(rel)),
         _ => match std::fs::read(&abs) {
             Ok(bytes) => Some(BundleFile {
-                digest: digest(&bytes),
+                digest: sha256_digest(&bytes),
                 bytes: bytes.into(),
                 rel,
                 abs,
@@ -251,18 +234,6 @@ fn shared_rel(declaration: &str) -> Option<String> {
     Some(segments.join("/"))
 }
 
-/// `sha256:<hex>` over `bytes`, the SEP-2640 digest format.
-#[must_use]
-pub fn digest(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    let mut out = String::with_capacity(7 + 64);
-    out.push_str("sha256:");
-    for byte in hash {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
 fn relative(dir: &Path, abs: &Path) -> Option<String> {
     let rel = abs.strip_prefix(dir).ok()?;
     let segments: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
@@ -291,15 +262,18 @@ mod tests {
         let files = read_bundle(tmp.path(), &HashMap::new()).unwrap();
         assert_eq!(rels(&files), ["SKILL.md", "scripts/run.py"]);
         assert_eq!(files[1].size(), 8);
-        assert_eq!(files[1].digest, digest(b"print(1)"));
+        assert_eq!(files[1].digest, sha256_digest(b"print(1)"));
         assert_eq!(files[1].mime_type(), "text/x-python");
     }
 
     /// The format a host compares against, byte for byte.
     #[test]
     fn a_digest_is_lowercase_hex_sha256() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("SKILL.md"), "").unwrap();
+        let files = read_bundle(tmp.path(), &HashMap::new()).unwrap();
         assert_eq!(
-            digest(b""),
+            files[0].digest,
             "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
