@@ -991,8 +991,7 @@ Skills reach the agent **only** through the skills server.
   would break the YAML block (a `:`, a newline, a leading `-`) are
   quoted, so a hand-authored frontmatter value cannot forge a delimiter.
 - **Timestamps are `modified` + `created`, never atime**
-  (`skills/wire_time.rs`, RFC 3339 UTC via `chrono` — already compiled
-  in transitively via `rmcp`, so making it direct costs nothing). atime
+  (`skills/wire_time.rs`, RFC 3339 UTC via `jiff`). atime
   records READS and updates lazily under `relatime`, so it answers
   neither "when did this change" nor "when was this added". `created`
   is the filesystem birth time and is OMITTED where unsupported rather
@@ -1239,7 +1238,7 @@ drive hyprpilot profiles: `list_profiles` (discovery), `spawn`,
   rather than being skipped, because a dropped `exclude` silently
   widens. Same class as `enabled`: bounds discovery, not capability.
 - **A conversation is ONE session.** `session_send` reuses its handle and
-  appends to the same transcript, so an N-turn conversation costs one
+  writes a new transcript per turn, so an N-turn conversation costs one
   table entry, not N. Its check-and-spawn happens under the table lock —
   `Command::spawn` is synchronous, so "one turn at a time" is an
   invariant, not a racy check.
@@ -1261,10 +1260,10 @@ drive hyprpilot profiles: `list_profiles` (discovery), `spawn`,
   the respawn are two operations with an await between them, which the
   respawn lock alone cannot cover.
 - **`done.json` is the vendor-neutral completion signal.** The waiter
-  task writes it beside `turns.jsonl` after `child.wait()` returns, and
-  `launch_child` DELETES it before every turn — `session_send` reuses
-  the directory, so a watcher armed for turn N+1 would otherwise fire
-  on turn N's leftover. Surfaced as `sessionInfo.files.done`; `files` names every
+  task writes it beside `turns.jsonl` after `child.wait()` returns.
+  Each turn has its own directory, so a watcher cannot mistake an
+  earlier turn's marker for this one. `sessionInfo.files.done` points
+  to the current marker; `files` names every
   file the session owns (`dir` / `turnsDir` / `turn` / `turnDir` /
   `transcript` / `stderr` / `done` / `breadcrumb`) so a caller can `jq`
   the transcript instead of paging it. Advisory:
@@ -1797,8 +1796,9 @@ Baseline smokes:
   edit with no `reload`: editing a `SKILL.md` fires
   `resources/updated` for its `skill://…/SKILL.md` plus
   `resources/list_changed`; editing a declared reference fires `updated`
-  for its `file://` URI and NOT for its citers or the catalogue index;
-  editing a prompt file fires `prompts/list_changed`; an editor temp
+  for its `file://` URI. A changed bundle copy also updates the copy,
+  citing skill and catalogue index. Editing a prompt updates its URI
+  and both prompt and resource lists; an editor temp
   file fires nothing, and an idle sidecar stays idle (no rescan loop).
   A root pointed at a missing directory reports `watch.active: false`
   with `state: degraded` and still answers `tools/list`.

@@ -3,21 +3,12 @@
 use anyhow::Result;
 
 use crate::mcp::{expanded_raw, MCPDefinition};
-use crate::resolve::profile::ResolvedProfile;
 
 use super::argv::{combined_args, has_flag};
-use super::{base_command, ensure_inline_size, mcp_transports, HarnessProjection, Resume, SpawnCommand};
+use super::{base_command, ensure_inline_size, mcp_transports, LaunchOrigin, Projection, Resume, SpawnCommand};
 
-pub(super) fn build_claude(
-    resolved: &ResolvedProfile,
-    system_prompt: Option<&str>,
-    mcp_defs: &[MCPDefinition],
-    provider_args: Vec<String>,
-    prompt: Option<&str>,
-    resume: Option<&Resume>,
-    harness: Option<&HarnessProjection>,
-) -> Result<SpawnCommand> {
-    let mut command = base_command(resolved);
+pub(super) fn build(launch: Projection<'_>) -> Result<SpawnCommand> {
+    let mut command = base_command(launch.resolved);
     // Headless: `claude --print` reading the prompt from STDIN. `--print`
     // is prepended so the whole model/effort/mode/system-prompt/MCP
     // projection below is shared with the interactive path. The prompt is
@@ -26,28 +17,26 @@ pub(super) fn build_claude(
     // are variadic (`<tools...>`) and would greedily swallow a trailing
     // operand as a tool entry, so a positional prompt never reaches the
     // model. stdin has no such ambiguity.
-    if prompt.is_some() && !has_flag(&command.args, "--print", Some("-p")) {
+    if launch.prompt.is_some() && !has_flag(&command.args, "--print", Some("-p")) {
         command.args.insert(0, "--print".into());
     }
-    let detect_args = combined_args(&command.args, &provider_args);
+    let detect_args = combined_args(&command.args, &launch.provider_args);
 
-    if let Some(harness) = harness {
-        if harness.structured_output && !has_flag(&detect_args, "--output-format", None) {
-            command.args.push("--output-format".into());
-            command.args.push("stream-json".into());
-            // `--verbose` is MANDATORY here, not cosmetic: claude rejects
-            // the launch outright with "When using --print,
-            // --output-format=stream-json requires --verbose". Verified
-            // against the installed CLI.
-            if !has_flag(&detect_args, "--verbose", None) {
-                command.args.push("--verbose".into());
-            }
+    if launch.origin == LaunchOrigin::Harness && !has_flag(&detect_args, "--output-format", None) {
+        command.args.push("--output-format".into());
+        command.args.push("stream-json".into());
+        // `--verbose` is MANDATORY here, not cosmetic: claude rejects
+        // the launch outright with "When using --print,
+        // --output-format=stream-json requires --verbose". Verified
+        // against the installed CLI.
+        if !has_flag(&detect_args, "--verbose", None) {
+            command.args.push("--verbose".into());
         }
     }
 
     // Two flags carry the three intents, so the dedup guard covers both
     // spellings: a captain who passed either owns the whole choice.
-    if let Some(resume) = resume {
+    if let Some(resume) = launch.resume {
         if !has_flag(&detect_args, "--resume", Some("-r")) && !has_flag(&detect_args, "--continue", Some("-c")) {
             match resume {
                 Resume::Picker => command.args.push("--resume".into()),
@@ -60,33 +49,33 @@ pub(super) fn build_claude(
         }
     }
 
-    if let Some(model) = resolved.model.as_deref() {
+    if let Some(model) = launch.resolved.model.as_deref() {
         if !has_flag(&detect_args, "--model", None) {
             command.args.push("--model".into());
             command.args.push(model.into());
         }
     }
-    if let Some(effort) = resolved.effort.as_deref() {
+    if let Some(effort) = launch.resolved.effort.as_deref() {
         if !has_flag(&detect_args, "--effort", None) {
             command.args.push("--effort".into());
             command.args.push(effort.into());
         }
     }
-    if let Some(mode) = resolved.mode.as_deref() {
+    if let Some(mode) = launch.resolved.mode.as_deref() {
         if !has_flag(&detect_args, "--permission-mode", None) {
             command.args.push("--permission-mode".into());
             command.args.push(mode.into());
         }
     }
-    if let Some(prompt) = system_prompt {
+    if let Some(prompt) = launch.system_prompt {
         if !prompt.is_empty() && !has_flag(&detect_args, "--append-system-prompt", None) {
             ensure_inline_size("claude --append-system-prompt", prompt)?;
             command.args.push("--append-system-prompt".into());
             command.args.push(prompt.into());
         }
     }
-    if !mcp_defs.is_empty() && !has_flag(&detect_args, "--mcp-config", None) {
-        let config = claude_mcp_config(mcp_defs)?;
+    if !launch.mcp_defs.is_empty() && !has_flag(&detect_args, "--mcp-config", None) {
+        let config = claude_mcp_config(launch.mcp_defs)?;
         // Pass the resolved MCP config by PATH, never inline: the JSON
         // carries expanded header secrets (bearer tokens) and argv is
         // world-readable via `/proc/<pid>/cmdline`. `claude --help`
@@ -97,7 +86,7 @@ pub(super) fn build_claude(
         command.args.push(temp_config.path().to_string_lossy().into_owned());
         command.temp_config = Some(temp_config);
     }
-    let permission_tools = claude_mcp_permission_tools(mcp_defs);
+    let permission_tools = claude_mcp_permission_tools(launch.mcp_defs);
     if !permission_tools.allow.is_empty() && !has_claude_allowed_tools_flag(&detect_args) {
         command.args.push("--allowedTools".into());
         command.args.push(permission_tools.allow.join(","));
@@ -107,10 +96,10 @@ pub(super) fn build_claude(
         command.args.push(permission_tools.deny.join(","));
     }
 
-    command.args.extend(provider_args);
+    command.args.extend(launch.provider_args);
     // Deliver the headless prompt on stdin (see the `--print` comment
     // above) — never as a positional the variadic tool flags would eat.
-    command.stdin_prompt = prompt.map(str::to_string);
+    command.stdin_prompt = launch.prompt.map(str::to_string);
 
     Ok(command)
 }
@@ -224,15 +213,16 @@ mod tests {
         ];
 
         for (resume, expected) in cases {
-            let command = crate::spawn::providers::build_command(
-                &resolved(AgentProvider::ClaudeCode),
-                None,
-                &[],
-                vec![],
-                None,
-                Some(&resume),
-                None,
-            )
+            let command = Projection {
+                resolved: &resolved(AgentProvider::ClaudeCode),
+                system_prompt: None,
+                mcp_defs: &[],
+                provider_args: vec![],
+                prompt: None,
+                resume: Some(&resume),
+                origin: LaunchOrigin::Cli,
+            }
+            .build()
             .unwrap();
 
             let at = command
@@ -248,15 +238,16 @@ mod tests {
     /// ours alongside would hand claude two conflicting resume targets.
     #[test]
     fn claude_resume_yields_to_a_hand_passed_flag() {
-        let command = crate::spawn::providers::build_command(
-            &resolved(AgentProvider::ClaudeCode),
-            None,
-            &[],
-            vec!["--continue".into()],
-            None,
-            Some(&Resume::Picker),
-            None,
-        )
+        let command = Projection {
+            resolved: &resolved(AgentProvider::ClaudeCode),
+            system_prompt: None,
+            mcp_defs: &[],
+            provider_args: vec!["--continue".into()],
+            prompt: None,
+            resume: Some(&Resume::Picker),
+            origin: LaunchOrigin::Cli,
+        }
+        .build()
         .unwrap();
 
         assert!(!command.args.iter().any(|arg| arg == "--resume"), "{:?}", command.args);

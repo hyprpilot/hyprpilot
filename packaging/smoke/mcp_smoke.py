@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
-"""Drive the three in-tree MCP servers over real stdio.
+"""Exercise all four MCP servers over stdio with disposable fixtures."""
 
-Two things the Rust tests cannot cover, because both are properties of
-the serialized wire rather than of any function:
-
-1. **Non-declaring clients see no change.** Every result still carries
-   BOTH `content` and `structuredContent` — a structured-only result
-   renders as "Unknown" in opencode — and no SEP-2663 task appears for a
-   caller that never asked for one.
-2. **Declaring clients get the task path.** The same `spawn` returns
-   `resultType: "task"`, `tasks/get` resolves it, and the session handle
-   is reachable from `_meta` without parsing the task id.
-
-Usage:  python3 packaging/smoke/mcp_smoke.py [path-to-hyprpilot]
-Runs every check, then exits non-zero if any of them failed.
-"""
-
+import base64
+import hashlib
 import json
 import os
 import queue
@@ -24,503 +11,391 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
-BIN = sys.argv[1] if len(sys.argv) > 1 else "./target/debug/hyprpilot"
-SKILLS_DIR = os.path.expanduser("~/.config/nvim/utils/agents/skills")
+BIN = Path(sys.argv[1] if len(sys.argv) > 1 else "./target/debug/hyprpilot").resolve()
+STUB = Path(__file__).resolve().with_name("stub-agent.sh")
 TASKS_EXT = "io.modelcontextprotocol/tasks"
-HERE = os.path.dirname(os.path.abspath(__file__))
-
-
-def stub_config(profile_ids=("smoke",)):
-    """Write a config whose 'vendor CLI' is the stub script.
-
-    Generated rather than checked in because `command` is resolved
-    against the SESSION's cwd, not the repo — a relative path here fails
-    with a bare "No such file or directory" that looks like a spawn bug.
-
-    Every profile is harness-enabled, so anything the delegate-scope
-    section filters out was filtered by the SCOPE and not by the
-    target-side opt-in.
-    """
-    path = os.path.join(tempfile.mkdtemp(prefix="hyprpilot-smoke-"), "config.toml")
-    with open(path, "w") as fh:
-        fh.write(
-            "[[agents]]\n"
-            'id = "stub"\n'
-            'provider = "claude-code"\n'
-            f'command = "{os.path.join(HERE, "stub-agent.sh")}"\n'
-            "args = []\n"
-        )
-        for pid in profile_ids:
-            fh.write(
-                "\n[[profiles]]\n"
-                f'id = "{pid}"\n'
-                'agent = "stub"\n'
-                "harness = { enabled = true }\n"
-                "mcp = { enabled = false }\n"
-            )
-    return path
-
-failures = []
+CLIENT = {"name": "smoke", "version": "1"}
+META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": CLIENT,
+    "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXT: {}}},
+}
 
 
 def check(label, ok, detail=""):
-    print(f"  [{'PASS' if ok else 'FAIL'}] {label}" + (f"  {detail}" if detail else ""))
     if not ok:
-        failures.append(label)
-    return ok
+        raise AssertionError(f"{label}: {detail}")
+    print(f"  [PASS] {label}")
 
 
 class Server:
-    """A hyprpilot MCP subcommand spoken to over stdio."""
-
-    def __init__(self, argv, config=None):
-        cmd = [BIN] + (["--config", config] if config else []) + argv
-        self.p = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    def __init__(self, process, modern):
+        self.p = process
+        self.modern = modern
         self.q = queue.Queue()
-        threading.Thread(target=lambda: [self.q.put(l) for l in self.p.stdout],
-                         daemon=True).start()
+        self.events = queue.Queue(maxsize=256)
         self.n = 0
+        threading.Thread(target=self.read, daemon=True).start()
 
-    def call(self, method, params=None, timeout=120, meta=None):
-        self.n += 1
-        params = dict(params or {})
-        if meta:
-            params["_meta"] = meta
-        self.p.stdin.write(json.dumps(
-            {"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n")
+    def read(self):
+        for line in self.p.stdout:
+            self.q.put(line)
+        self.q.put(None)
+
+    def send(self, method, params, *, notification=False):
+        message = {"jsonrpc": "2.0", "method": method}
+        if not notification:
+            self.n += 1
+            message["id"] = self.n
+        if self.modern:
+            params = {**params, "_meta": META}
+        message["params"] = params
+        self.p.stdin.write(json.dumps(message) + "\n")
         self.p.stdin.flush()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                msg = json.loads(self.q.get(timeout=timeout))
-            except Exception:
+
+    def receive(self, deadline):
+        line = self.q.get(timeout=max(0, deadline - time.monotonic()))
+        if line is None:
+            raise EOFError("MCP server closed stdout")
+        msg = json.loads(line)
+        if "method" in msg:
+            self.events.put_nowait(msg)
+        return msg
+
+    def call(self, method, params=None, *, expect_error=False):
+        self.send(method, params or {})
+        deadline = time.monotonic() + 10
+        while True:
+            msg = self.receive(deadline)
+            if "method" in msg:
                 continue
-            if msg.get("id") == self.n:
-                return msg
-        return {}
+            if msg.get("id") != self.n or ("error" in msg) != expect_error:
+                raise AssertionError(f"{method}: {msg}")
+            if not expect_error and "result" not in msg:
+                raise AssertionError(f"{method}: missing result")
+            return msg
 
-    def initialize(self, version="2025-11-25", capabilities=None):
-        r = self.call("initialize", {
-            "protocolVersion": version,
-            "capabilities": capabilities or {},
-            "clientInfo": {"name": "smoke", "version": "0"},
-        })
-        self.p.stdin.write(json.dumps(
-            {"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
-        self.p.stdin.flush()
-        return r.get("result", {})
+    def check_tools(self, *expected):
+        names = [tool["name"] for tool in self.call("tools/list")["result"]["tools"]]
+        check("tool catalogue", sorted(names) == sorted(expected), names)
 
-    def stop(self):
+    def tool(self, name, **arguments):
+        reply = self.call("tools/call", {"name": name, "arguments": arguments})["result"]
+        if reply.get("isError"):
+            raise AssertionError(f"{name}: {reply}")
+        return reply
+
+    def initialize(self):
+        info = self.call("initialize", {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": CLIENT,
+        })["result"]
+        self.send("notifications/initialized", {}, notification=True)
+        return info
+
+    def notifications(self, expected):
+        seen = set()
+        deadline = time.monotonic() + (5 if expected else 1)
+        while True:
+            if self.events.empty():
+                try:
+                    msg = self.receive(deadline)
+                except queue.Empty:
+                    break
+                if "method" not in msg:
+                    raise AssertionError(msg)
+            msg = self.events.get_nowait()
+            method = msg["method"].removeprefix("notifications/")
+            seen.add(msg["params"]["uri"] if method == "resources/updated" else method)
+            if expected and seen == expected:
+                break
+        check("watch notifications", seen == expected, f"{seen} != {expected}")
+
+
+@contextmanager
+def server(name, *args, modern=False):
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("HYPRPILOT_", "XDG_"))}
+        env.update(HOME=home, TMPDIR=home, NO_PROXY="127.0.0.1")
+        cmd = [BIN, "mcp", name, *args]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              cwd=home, env=env, text=True) as process:
+            try:
+                yield Server(process, modern)
+            finally:
+                process.stdin.close()
+                try:
+                    code = process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+            if code:
+                raise subprocess.CalledProcessError(code, cmd)
+
+
+def general():
+    with server("serve") as s:
+        check("general server", s.initialize()["serverInfo"]["name"] == "hyprpilot")
+        s.check_tools("open")
+
+
+def reference_fixture(root):
+    shared = root / "references"
+    shared.mkdir()
+    (shared / "output-diff.md").write_text("SHARED-OUTPUT-DIFF-BODY\n")
+    (shared / "titled.md").write_text("---\nname: renamed\nowner: captain\n---\nTITLED-BODY\n")
+    (shared / "dup.md").write_text("SHARED-DUP-BODY\n")
+    skill = root / "refskill"
+    (skill / "local").mkdir(parents=True)
+    (skill / "local/dup.md").write_text("LOCAL-DUP-BODY\n")
+    (skill / "binary").write_bytes(b"\xff\x00")
+    (skill / "SKILL.md").write_text(
+        "---\nname: refskill\ntitle: Ref Skill\ndescription: fixture\nreferences:\n"
+        "  - ../references/output-diff.md\n"
+        "  - ../references/titled.md\n"
+        "  - ../references/dup.md\n"
+        "  - ./local/dup.md\n"
+        "  - ../references/gone.md\n"
+        "---\nSKILL-BODY-MARKER\n"
+    )
+    other = root / "otherskill"
+    other.mkdir()
+    (other / "SKILL.md").write_text(
+        "---\nname: otherskill\ndescription: fixture\nreferences:\n"
+        "  - ../references/output-diff.md\n---\nOTHER-BODY\n"
+    )
+
+
+def references(s, refroot):
+    check("skills server", s.initialize()["serverInfo"]["name"] == "hyprpilot-skills")
+    s.check_tools("list_skills", "read_skill", "list_skill_references", "read_skill_references",
+                  "read_skill_files", "list_prompts", "read_prompt", "reload")
+    listed = s.tool("list_skills")
+    check("list_skills returns text and structured data",
+          listed["content"][0]["type"] == "text" and len(listed["structuredContent"]["skills"]) == 2)
+    read = s.tool("read_skill", slug="refskill")
+    sc = read["structuredContent"]
+    manifest = sc["references"]
+    text = read["content"][0]["text"]
+    check("manifest without bodies", "skill_references:" in text and "SHARED-OUTPUT-DIFF-BODY" not in text)
+    check("declaration order", [r["name"] for r in manifest] == ["output-diff", "renamed", "dup", "dup", "gone"], manifest)
+    check("reference metadata", manifest[1]["metadata"]["owner"] == "captain" and not manifest[0].get("metadata"))
+    check("missing reference", manifest[4]["status"] == "not-found" and "path" not in manifest[4])
+    paths = [r["path"] for r in manifest[:4]]
+    check("canonical paths in manifest and footer",
+          all(str(Path(p).resolve()) == p and p in text for p in paths))
+    check("same label, distinct paths", paths[2] != paths[3])
+    modified = manifest[0]["modified"]
+    check("UTC timestamp", modified.endswith("Z") and len(modified) == 20)
+    check("raw declarations not exposed",
+          "references" not in sc["metadata"] and "../references/" not in json.dumps(sc))
+    bundled = s.tool("read_skill", slug="refskill", bundle=True)
+    check("bundle includes bodies", "SHARED-OUTPUT-DIFF-BODY" in bundled["content"][0]["text"])
+    refs = s.tool("list_skill_references", slug="refskill")["structuredContent"]
+    check("reference list scoped and body-free", refs["slug"] == "refskill"
+          and refs["references"] == manifest and "SHARED-OUTPUT-DIFF-BODY" not in json.dumps(refs))
+    other = s.tool("list_skill_references", slug="otherskill")["structuredContent"]
+    check("both citations address one file", other["references"][0]["path"] == paths[0])
+
+    def fetch(*requested):
+        return s.tool("read_skill_references", references=requested)["structuredContent"]["body"]
+
+    first = fetch(paths[0])
+    check("one reference", "SHARED-OUTPUT-DIFF-BODY" in first and "TITLED-BODY" not in first)
+    several = fetch(*paths[:2])
+    check("selected references", "SHARED-OUTPUT-DIFF-BODY" in several and "TITLED-BODY" in several
+          and "SHARED-DUP-BODY" not in several)
+    check("one body per path", fetch(paths[0], paths[0]).count("SHARED-OUTPUT-DIFF-BODY") == 1)
+    check("local duplicate addressable", "LOCAL-DUP-BODY" in fetch(paths[3]))
+    alternate = refroot / "references/../references/output-diff.md"
+    check("canonicalized request", "SHARED-OUTPUT-DIFF-BODY" in fetch(str(alternate)))
+    for name, args in [
+        ("list_skill_references", {"slug": "nope"}),
+        ("read_skill_references", {}),
+        ("read_skill_references", {"references": [str(refroot / "refskill/SKILL.md")]}),
+        ("read_skill_references", {"references": [str(refroot.parent / "prompt.md")]}),
+    ]:
+        result = s.call("tools/call", {"name": name, "arguments": args})["result"]
+        check(f"{name} refuses {args}", result.get("isError") is True)
+
+    templates = s.call("resources/templates/list")["result"]["resourceTemplates"]
+    check("file template", [t["uriTemplate"] for t in templates] == ["skill://{+path}"])
+    listed = s.call("resources/list")["result"]["resources"]
+    check("only index and skills listed", {r["uri"] for r in listed} == {
+        "hyprpilot://skills", "skill://refskill/SKILL.md", "skill://otherskill/SKILL.md"})
+    s.call("resources/read", {"uri": "hyprpilot://references/refskill/output-diff"}, expect_error=True)
+
+
+def watch(s, root, prompt):
+    skills = s.call("skills/list")["result"]["skills"]
+    check("both bundles listed", len(skills) == 2)
+    raw = {}
+    for skill in skills:
+        for entry in skill["resources"]:
+            uri = entry["uri"]
+            content = s.call("resources/read", {"uri": uri})["result"]["contents"][0]
+            data = content["text"].encode() if "text" in content else base64.b64decode(content["blob"], validate=True)
+            check(uri, len(data) == entry["size"] and "sha256:" + hashlib.sha256(data).hexdigest() == entry["digest"])
+            raw[uri] = data
+    uri = "skill://refskill/SKILL.md"
+    skill = root / "refskill/SKILL.md"
+    check("raw skill bytes", raw[uri] == skill.read_bytes())
+    check("binary bytes", raw["skill://refskill/binary"] == b"\xff\x00")
+    index = "hyprpilot://skills"
+    shared = root / "references/titled.md"
+    copy = "skill://refskill/references/titled.md"
+    prompt_uri = "hyprpilot://prompts/prompt"
+    s.send("subscriptions/listen", {"notifications": {
+        "resourcesListChanged": True, "promptsListChanged": True,
+        "resourceSubscriptions": [index, uri, shared.as_uri(), copy, prompt_uri],
+    }})
+    s.notifications({"subscriptions/acknowledged"})
+    s.notifications(set())
+    (root / "refskill/.SKILL.md.swp").write_text("noise")
+    s.notifications(set())
+    skill.write_bytes(raw[uri].replace(b"MARKER", b"EDITED"))
+    s.notifications({"resources/list_changed", uri, index})
+    shared.write_text("changed")
+    s.notifications({"resources/list_changed", shared.as_uri(), uri, copy, index})
+    prompt.write_text("changed")
+    s.notifications({"resources/list_changed", "prompts/list_changed", prompt_uri})
+    s.notifications(set())
+    s.send("notifications/cancelled", {"requestId": s.n}, notification=True)
+
+
+def skills(home):
+    root = home / "skills"
+    root.mkdir()
+    prompt = home / "prompt.md"
+    prompt.write_text("initial")
+    reference_fixture(root)
+    with server("skills", "--skill-dir", json.dumps({"dir": str(root)})) as s:
+        references(s, root)
+    with server("skills", "--skill-dir", json.dumps({"dir": str(root)}),
+                "--prompt-file", prompt, modern=True) as s:
+        watch(s, root, prompt)
+    with server("skills", "--skill-dir", json.dumps({"dir": str(home / "missing")})) as s:
+        s.initialize()
+        check("tools still served", bool(s.call("tools/list")["result"]["tools"]))
+        state = s.tool("list_skills")["structuredContent"]["watch"]
+        check("missing root degraded", not state["active"] and state["roots"][0]["state"] == "degraded")
+
+
+def passthrough():
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(503 if json.loads(data)["fail"] else 200)
+            self.end_headers()
+            self.wfile.write(data)
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as http:
+        url = f"http://127.0.0.1:{http.server_port}/"
+        tool = {"name": "echo", "url": url, "inputSchema": {"type": "object"}}
+        threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            self.p.stdin.close()
+            with server("passthrough", "--tool", json.dumps(tool)) as s:
+                check("passthrough server", s.initialize()["serverInfo"]["name"] == "hyprpilot-passthrough")
+                s.check_tools("echo")
+                reply = s.tool("echo", fail=False)
+                check("verbatim success", reply["content"][0]["text"] == '{"fail":false}')
+                error = s.call("tools/call", {"name": "echo", "arguments": {"fail": True}})["result"]
+                check("upstream error", error["isError"] and url in error["content"][0]["text"]
+                      and "503" in error["content"][0]["text"])
         finally:
-            self.p.terminate()
+            http.shutdown()
 
 
-def tool_result(msg):
-    return msg.get("result", {}) or {}
+def tasks(s):
+    def completed(task, answer):
+        check("task minted", task["resultType"] == "task")
+        deadline = time.monotonic() + 10
+        while True:
+            result = s.call("tasks/get", {"taskId": task["taskId"]})["result"]
+            if result["status"] != "working" or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        check("task completed", result["status"] == "completed", result)
+        check("stable creation time", result["createdAt"] == task["createdAt"])
+        check("handle in metadata", result["_meta"]["io.hyprpilot/session"] == handle)
+        inner = result["result"]
+        data = inner["structuredContent"]
+        check("completed turn", inner["content"][0]["type"] == "text" and data["session"] == handle
+              and data["exitCode"] == 0 and data["answer"] == answer, data)
+        return result
+
+    first = s.tool("spawn", profile="smoke", prompt="go")
+    handle = first["_meta"]["io.hyprpilot/session"]
+    check("session handle", bool(handle))
+    original = completed(first, "STUB OK")
+    second = s.tool("session_send", session=handle, prompt="again")
+    check("new task, same session", second["taskId"] != first["taskId"]
+          and second["_meta"]["io.hyprpilot/session"] == handle)
+    s.call("tasks/cancel", {"taskId": first["taskId"]})
+    completed(second, "RESUMED")
+    check("finished task immutable after resume and cancel",
+          s.call("tasks/get", {"taskId": first["taskId"]})["result"] == original)
+    s.tool("session_status", session=handle)
 
 
-# ── 1. mcp serve ──────────────────────────────────────────────────────
-print("=== hyprpilot mcp serve ===")
-s = Server(["mcp", "serve"])
-info = s.initialize()
-check("serverInfo.name", info.get("serverInfo", {}).get("name") == "hyprpilot",
-      info.get("serverInfo", {}).get("name"))
-tools = [t["name"] for t in tool_result(s.call("tools/list")).get("tools", [])]
-check("tools/list", tools == ["open"], str(tools))
-s.stop()
+def harness(home):
+    config = home / "config.toml"
+    profiles = ["personal/one", "personal/two", "smoke", "work/one"]
+    config.write_text(
+        f'[[agents]]\nid = "stub"\nprovider = "claude-code"\ncommand = {json.dumps(str(STUB))}\n'
+        + "".join(f'\n[[profiles]]\nid = "{p}"\nagent = "stub"\nharness.enabled = true\nmcp.enabled = false\n'
+                  for p in profiles)
+    )
 
-# ── 2. mcp skills ─────────────────────────────────────────────────────
-print("=== hyprpilot mcp skills ===")
-s = Server(["mcp", "skills", "--skill-dir",
-            json.dumps({"dir": SKILLS_DIR, "ignore": []})])
-info = s.initialize()
-check("serverInfo.name",
-      info.get("serverInfo", {}).get("name") == "hyprpilot_skills",
-      info.get("serverInfo", {}).get("name"))
-listed = tool_result(s.call("tools/call", {"name": "list_skills", "arguments": {}}))
-check("list_skills has content text",
-      bool(listed.get("content")) and listed["content"][0].get("type") == "text")
-check("list_skills has structuredContent",
-      isinstance(listed.get("structuredContent"), dict))
-s.stop()
+    def listed(s):
+        reply = s.tool("list_profiles")
+        check("legacy tool result", "resultType" not in reply and bool(reply["content"]))
+        return sorted(row["id"] for row in reply["structuredContent"]["profiles"])
 
-# ── 2b. mcp skills — granular references ──────────────────────────────
-# Against a PURPOSE-BUILT root rather than the live one: the assertions
-# below pin exact names, counts and shadowing, and the live catalogue is
-# edited constantly.
-print("=== hyprpilot mcp skills — granular references ===")
+    def refused(s, profile):
+        reply = s.call("tools/call", {"name": "spawn", "arguments": {"profile": profile, "prompt": "go"}})["result"]
+        check(f"refused {profile}", reply.get("isError") and "includeProfiles" in reply["content"][0]["text"], reply)
 
+    with server("harness", "--config", config) as s:
+        info = s.initialize()
+        check("harness server", info["serverInfo"]["name"] == "hyprpilot-harness")
+        s.check_tools("list_profiles", "spawn", "session_send", "session_status",
+                      "session_list", "session_read", "session_kill")
+        caps = info["capabilities"]
+        check("channel and tasks", "claude/channel" in caps["experimental"] and TASKS_EXT in caps["extensions"])
+        check("unrestricted scope", listed(s) == profiles)
 
-def reference_fixture():
-    """A skill declaring: a plain reference, one with its own
-    frontmatter, a name collision, and a declared-but-missing file."""
-    root = tempfile.mkdtemp(prefix="hyprpilot-refs-")
-    shared = os.path.join(root, "references")
-    os.makedirs(shared)
-    with open(os.path.join(shared, "output-diff.md"), "w") as fh:
-        fh.write("SHARED-OUTPUT-DIFF-BODY\n")
-    with open(os.path.join(shared, "titled.md"), "w") as fh:
-        fh.write("---\nname: renamed\nowner: captain\n---\nTITLED-BODY\n")
-    with open(os.path.join(shared, "dup.md"), "w") as fh:
-        fh.write("SHARED-DUP-BODY\n")
+    with server("harness", "--config", config, "--include-profile", "personal/*",
+                "--exclude-profile", "personal/two") as s:
+        s.initialize()
+        check("narrow scope", listed(s) == ["personal/one"])
+        refused(s, "work/one")
+        refused(s, "personal/two")
+        started = s.tool("spawn", profile="personal/one", prompt="go", wait=True)["structuredContent"]
+        check("first turn", started["exitCode"] == 0 and started["answer"] == "STUB OK")
+        resumed = s.tool("session_send", session=started["session"], prompt="again", wait=True)["structuredContent"]
+        check("resume in scope", resumed["exitCode"] == 0 and resumed["session"] == started["session"]
+              and resumed["answer"] == "RESUMED", resumed)
 
-    skill = os.path.join(root, "refskill")
-    os.makedirs(os.path.join(skill, "references"))
-    with open(os.path.join(skill, "references", "dup.md"), "w") as fh:
-        fh.write("LOCAL-DUP-BODY\n")
-    with open(os.path.join(skill, "SKILL.md"), "w") as fh:
-        fh.write(
-            "---\ntitle: Ref Skill\ndescription: fixture\nreferences:\n"
-            "  - ../references/output-diff.md\n"
-            "  - ../references/titled.md\n"
-            "  - ../references/dup.md\n"
-            "  - ./references/dup.md\n"
-            "  - ../references/gone.md\n"
-            "---\nSKILL-BODY-MARKER\n"
-        )
+    with server("harness", "--config", config, "--no-delegates") as s:
+        s.initialize()
+        check("empty scope", listed(s) == [] and "includeProfiles" in s.tool("list_profiles")["content"][0]["text"])
+        refused(s, "personal/one")
 
-    # A second skill citing the SAME shared file, so duplicate detection
-    # has something real to detect.
-    other = os.path.join(root, "otherskill")
-    os.makedirs(other)
-    with open(os.path.join(other, "SKILL.md"), "w") as fh:
-        fh.write(
-            "---\ntitle: Other\ndescription: fixture\nreferences:\n"
-            "  - ../references/output-diff.md\n"
-            "---\nOTHER-BODY\n"
-        )
-    return root
+    with server("harness", "--config", config, modern=True) as s:
+        tasks(s)
 
 
-refroot = reference_fixture()
-s = Server(["mcp", "skills", "--skill-dir",
-            json.dumps({"dir": refroot, "ignore": []})])
-s.initialize()
-
-read = tool_result(s.call("tools/call", {
-    "name": "read_skill", "arguments": {"slug": "refskill"}}))
-sc = read.get("structuredContent", {})
-manifest = sc.get("references", [])
-text = read.get("content", [{}])[0].get("text", "")
-
-check("read_skill does NOT bundle by default",
-      "SHARED-OUTPUT-DIFF-BODY" not in text)
-check("read_skill text carries the manifest footer with paths",
-      "skill_references:" in text and text.count("      path: /") == 4)
-check("manifest names every declaration in order",
-      [e.get("name") for e in manifest] == ["output-diff", "renamed", "dup", "dup", "gone"],
-      str([e.get("name") for e in manifest]))
-check("a reference's own frontmatter renames it and rides through",
-      manifest[1].get("metadata", {}).get("owner") == "captain")
-check("nothing is invented into a reference with no frontmatter",
-      manifest[0].get("metadata") in (None, {}), str(manifest[0].get("metadata")))
-check("every readable reference has a canonical absolute path",
-      all(os.path.isabs(e["path"]) and ".." not in e["path"] for e in manifest[:4]))
-check("a repeated LABEL shadows nothing - both are addressable",
-      manifest[2]["name"] == manifest[3]["name"]
-      and manifest[2]["path"] != manifest[3]["path"])
-check("a declared-but-missing file is marked and has no address",
-      manifest[4].get("status") == "not-found" and "path" not in manifest[4])
-check("timestamps are RFC 3339 UTC",
-      manifest[0].get("modified", "").endswith("Z") and len(manifest[0].get("modified", "")) == 20,
-      manifest[0].get("modified"))
-check("the declared spelling never reaches the wire",
-      "../references/" not in json.dumps(sc) and "./references/" not in json.dumps(sc))
-check("metadata drops the raw references array",
-      "references" not in sc.get("metadata", {}))
-
-bundled = tool_result(s.call("tools/call", {
-    "name": "read_skill", "arguments": {"slug": "refskill", "bundle": True}}))
-check("bundle:true carries the bodies",
-      "SHARED-OUTPUT-DIFF-BODY" in bundled.get("content", [{}])[0].get("text", ""))
-
-listed_refs = tool_result(s.call("tools/call", {
-    "name": "list_skill_references", "arguments": {"slug": "refskill"}}))
-lsc = listed_refs.get("structuredContent", {})
-check("list_skill_references scopes to the requested skill",
-      lsc.get("slug") == "refskill" and len(lsc.get("references", [])) == 5)
-check("list_skill_references carries no bodies",
-      "SHARED-OUTPUT-DIFF-BODY" not in json.dumps(listed_refs))
-check("an unknown slug is refused",
-      "error" in json.dumps(tool_result(s.call("tools/call", {
-          "name": "list_skill_references", "arguments": {"slug": "nope"}})).get("content", [])).lower()
-      or tool_result(s.call("tools/call", {
-          "name": "list_skill_references", "arguments": {"slug": "nope"}})).get("isError") is True)
-
-shared_path = manifest[0]["path"]
-local_dup = manifest[3]["path"]
-
-one = tool_result(s.call("tools/call", {
-    "name": "read_skill_references", "arguments": {"references": [shared_path]}}))
-otext = one.get("structuredContent", {}).get("body", "")
-check("a path fetches exactly that reference",
-      "SHARED-OUTPUT-DIFF-BODY" in otext and "TITLED-BODY" not in otext)
-
-several = tool_result(s.call("tools/call", {
-    "name": "read_skill_references",
-    "arguments": {"references": [shared_path, manifest[1]["path"]]}}))
-stext = several.get("structuredContent", {}).get("body", "")
-check("an array fetches exactly the named paths",
-      "SHARED-OUTPUT-DIFF-BODY" in stext and "TITLED-BODY" in stext
-      and "SHARED-DUP-BODY" not in stext)
-
-dupe = tool_result(s.call("tools/call", {
-    "name": "read_skill_references",
-    "arguments": {"references": [shared_path, shared_path, shared_path]}}))
-check("a repeated path is served once, not amplified",
-      dupe.get("structuredContent", {}).get("body", "").count("SHARED-OUTPUT-DIFF-BODY") == 1)
-
-# The same file is cited by two skills; ONE path fetches it for both,
-# which is the whole point of addressing by identity.
-other = tool_result(s.call("tools/call", {
-    "name": "list_skill_references", "arguments": {"slug": "otherskill"}}))
-other_path = other["structuredContent"]["references"][0]["path"]
-check("two skills citing one file report the SAME path",
-      other_path == shared_path, f"{other_path} vs {shared_path}")
-
-check("a shadow-free duplicate label is still individually fetchable",
-      "LOCAL-DUP-BODY" in tool_result(s.call("tools/call", {
-          "name": "read_skill_references", "arguments": {"references": [local_dup]}}
-      )).get("structuredContent", {}).get("body", ""))
-
-undeclared = tool_result(s.call("tools/call", {
-    "name": "read_skill_references", "arguments": {"references": ["/etc/passwd"]}}))
-check("a path no skill declares is refused",
-      undeclared.get("isError") is True
-      or "no skill declares" in json.dumps(undeclared))
-
-# An UNDECLARED file inside the skill root is refused too — the gate is
-# the declared set, not "somewhere under a skills directory".
-sibling = os.path.join(refroot, "refskill", "SKILL.md")
-check("an undeclared file inside the skill root is refused",
-      tool_result(s.call("tools/call", {
-          "name": "read_skill_references", "arguments": {"references": [sibling]}}
-      )).get("isError") is True)
-
-# ...while any SPELLING of a declared file is accepted, because the
-# caller's path is canonicalized before the membership check.
-roundabout = os.path.join(refroot, "references", "..", "references", "output-diff.md")
-check("an alternate spelling of a declared path is accepted",
-      "SHARED-OUTPUT-DIFF-BODY" in tool_result(s.call("tools/call", {
-          "name": "read_skill_references", "arguments": {"references": [roundabout]}}
-      )).get("structuredContent", {}).get("body", ""))
-
-check("a missing `references` argument is refused",
-      tool_result(s.call("tools/call", {
-          "name": "read_skill_references", "arguments": {}})).get("isError") is True)
-
-res = tool_result(s.call("resources/read", {"uri": "hyprpilot://skills/refskill"}))
-rtext = res.get("contents", [{}])[0].get("text", "")
-check("the skill RESOURCE stops bundling but keeps the footer",
-      "SHARED-OUTPUT-DIFF-BODY" not in rtext and "skill_references:" in rtext)
-
-templates = [t["uriTemplate"] for t in
-             tool_result(s.call("resources/templates/list")).get("resourceTemplates", [])]
-check("only the skill template is advertised",
-      templates == ["hyprpilot://skills/{slug}"], str(templates))
-
-listed_res = tool_result(s.call("resources/list")).get("resources", [])
-check("no reference URI is enumerated as a resource",
-      not [r for r in listed_res if r["uri"].startswith("hyprpilot://references/")],
-      str([r["uri"] for r in listed_res]))
-check("a former reference URI now resolves to nothing",
-      "error" in s.call("resources/read",
-                        {"uri": f"hyprpilot://references/refskill/output-diff"}))
-s.stop()
-
-# ── 3. mcp harness — the NON-declaring client (fallback path) ─────────
-print("=== hyprpilot mcp harness — client WITHOUT tasks ===")
-s = Server(["mcp", "harness"])
-info = s.initialize()
-check("serverInfo.name",
-      info.get("serverInfo", {}).get("name") == "hyprpilot_harness",
-      info.get("serverInfo", {}).get("name"))
-caps = info.get("capabilities", {})
-check("advertises claude/channel", "claude/channel" in (caps.get("experimental") or {}))
-check("advertises tasks extension", TASKS_EXT in (caps.get("extensions") or {}),
-      str(list((caps.get("extensions") or {}))))
-
-profiles = tool_result(s.call("tools/call",
-                              {"name": "list_profiles", "arguments": {}}))
-check("list_profiles content + structured",
-      bool(profiles.get("content")) and isinstance(profiles.get("structuredContent"), dict))
-check("no resultType for a legacy peer", "resultType" not in profiles,
-      str(sorted(profiles.keys())))
-check("no task minted without declaring", profiles.get("resultType") != "task")
-s.stop()
-
-# ── 4. mcp harness — the DECLARING client (task path) ─────────────────
-#
-# Uses a stub vendor CLI (packaging/smoke/stub-agent.sh) so this needs no
-# model, network or credentials. Everything below was a real bug at some
-# point: cancelling a finished task used to kill the running turn and
-# delete the transcript, and a terminal task's lastUpdatedAt used to move
-# on every poll. Assertions that cannot fail are worse than none.
-print("=== hyprpilot mcp harness — client WITH tasks (task path) ===")
-s = Server(["mcp", "harness"], config=stub_config())
-info = s.initialize(version="2026-07-28", capabilities={"extensions": {TASKS_EXT: {}}})
-check("negotiated 2026-07-28", info.get("protocolVersion") == "2026-07-28",
-      info.get("protocolVersion"))
-
-spawned = tool_result(s.call("tools/call", {
-    "name": "spawn",
-    "arguments": {"profile": "smoke", "prompt": "go", "cwd": "/tmp"}}))
-check("spawn returns a task", spawned.get("resultType") == "task",
-      str(spawned.get("resultType")))
-task_id = spawned.get("taskId", "")
-handle = (spawned.get("_meta") or {}).get("io.hyprpilot/session", "")
-check("handle reachable without parsing the id", bool(handle) and handle in task_id,
-      f"{handle!r} in {task_id!r}")
-
-# Poll to a terminal state.
-status, got = None, {}
-for _ in range(40):
-    got = tool_result(s.call("tasks/get", {"taskId": task_id}))
-    status = got.get("status")
-    if status != "working":
-        break
-    time.sleep(0.5)
-check("tasks/get reaches a terminal state", status == "completed", str(status))
-inner = got.get("result") or {}
-check("completed result has content text",
-      bool(inner.get("content")) and inner["content"][0].get("type") == "text")
-check("completed result has structuredContent", "structuredContent" in inner)
-check("tasks/get carries the session handle",
-      (got.get("_meta") or {}).get("io.hyprpilot/session") == handle)
-
-# A terminal task must not change — SEP-2663 says terminal states are
-# immutable, so `lastUpdatedAt` may not track the observation.
-first = got.get("lastUpdatedAt")
-time.sleep(1.1)
-again = tool_result(s.call("tasks/get", {"taskId": task_id}))
-check("terminal task does not change on re-poll",
-      again.get("status") == "completed" and again.get("lastUpdatedAt") == first,
-      f"{first} -> {again.get('lastUpdatedAt')}")
-check("createdAt agrees between mint and poll",
-      again.get("createdAt") == spawned.get("createdAt"),
-      f"{spawned.get('createdAt')} vs {again.get('createdAt')}")
-
-# Turn 2, then turn 1 must still be terminal.
-sent = tool_result(s.call("tools/call", {
-    "name": "session_send", "arguments": {"session": handle, "prompt": "again"}}))
-turn2 = sent.get("taskId", "")
-check("session_send returns its own task", sent.get("resultType") == "task" and turn2 != task_id,
-      f"{task_id} -> {turn2}")
-check("turn 1 stays terminal after turn 2 starts",
-      tool_result(s.call("tasks/get", {"taskId": task_id})).get("status") == "completed")
-
-# Cancelling a FINISHED task must be a no-op — it must not touch the
-# conversation, and must not reap the transcript.
-s.call("tasks/cancel", {"taskId": task_id})
-check("cancelling a finished task leaves it completed",
-      tool_result(s.call("tasks/get", {"taskId": task_id})).get("status") == "completed")
-check("cancelling a finished task does not destroy the session",
-      "error" not in s.call("tasks/get", {"taskId": turn2}))
-check("the session is still addressable by its own tools",
-      "error" not in s.call("tools/call",
-                            {"name": "session_status", "arguments": {"session": handle}}))
-s.stop()
-
-# ── 5. mcp harness — the per-launch delegate scope ────────────────────
-#
-# Both halves have to hold. Filtering only `list_profiles` would leave a
-# scoped-out profile reachable by anyone holding its id — the same
-# gate-only-the-listing bug the server split exists to prevent — so each
-# case below checks the listing AND a launch.
-print("=== hyprpilot mcp harness — delegate scope ===")
-SCOPE_CFG = stub_config(("personal/one", "personal/two", "work/one"))
-
-
-def listed(server):
-    got = tool_result(server.call("tools/call", {"name": "list_profiles", "arguments": {}}))
-    rows = (got.get("structuredContent") or {}).get("profiles") or []
-    return sorted(row.get("id") for row in rows), got
-
-
-def refusal(server, profile):
-    got = tool_result(server.call("tools/call", {
-        "name": "spawn", "arguments": {"profile": profile, "prompt": "go", "cwd": "/tmp"}}))
-    text = " ".join(c.get("text", "") for c in (got.get("content") or []))
-    return got.get("isError") is True, text
-
-
-s = Server(["mcp", "harness", "--include-profile", "personal/*",
-            "--exclude-profile", "personal/two"], config=SCOPE_CFG)
-s.initialize()
-ids, _ = listed(s)
-check("scope narrows the listing", ids == ["personal/one"], str(ids))
-
-refused, text = refusal(s, "work/one")
-check("a launch outside the scope is refused, not just hidden", refused, text[:80])
-check("the refusal names the knob that widens it", "includeProfiles" in text, text[:120])
-
-refused, _ = refusal(s, "personal/two")
-check("exclude beats include on a launch too", refused)
-
-# `launch` is the shared body of spawn AND session_send, and the scope
-# check sits at the top of it — so a resume must still clear the gate
-# without the gate breaking resumes. There is no way to hold a session
-# for an out-of-scope profile (spawn refuses first), which is the point:
-# the only reachable case is the in-scope one, and it has to keep working.
-started = tool_result(s.call("tools/call", {
-    "name": "spawn",
-    "arguments": {"profile": "personal/one", "prompt": "go", "cwd": "/tmp"}}))
-in_scope = (started.get("structuredContent") or {}).get("session", "")
-check("an in-scope profile still launches", bool(in_scope), str(started.get("isError")))
-# The vendor's own id is harvested lazily, from the transcript, so a
-# resume needs turn 1 to have finished — otherwise the refusal is
-# "the vendor never emitted a session id" and says nothing about scope.
-for _ in range(40):
-    st = tool_result(s.call("tools/call",
-                            {"name": "session_status", "arguments": {"session": in_scope}}))
-    if (st.get("structuredContent") or {}).get("status") == "exited":
-        break
-    time.sleep(0.5)
-resumed = tool_result(s.call("tools/call", {
-    "name": "session_send", "arguments": {"session": in_scope, "prompt": "again"}}))
-check("the scope does not break resuming an in-scope session",
-      resumed.get("isError") is not True,
-      " ".join(c.get("text", "") for c in (resumed.get("content") or []))[:80])
-s.stop()
-
-# `--no-delegates` is the empty include list. The server is still there —
-# it just has no candidates.
-s = Server(["mcp", "harness", "--no-delegates"], config=SCOPE_CFG)
-info = s.initialize()
-check("an empty scope still serves the harness",
-      info.get("serverInfo", {}).get("name") == "hyprpilot_harness")
-ids, got = listed(s)
-check("no-delegates lists nothing", ids == [], str(ids))
-summary = " ".join(c.get("text", "") for c in (got.get("content") or []))
-check("the empty listing names the scope, not only the opt-in",
-      "includeProfiles" in summary, summary[:120])
-refused, _ = refusal(s, "personal/one")
-check("no-delegates refuses every launch", refused)
-s.stop()
-
-# The unscoped default has to stay exactly as it was.
-s = Server(["mcp", "harness"], config=SCOPE_CFG)
-s.initialize()
-ids, _ = listed(s)
-check("no flags means unrestricted",
-      ids == ["personal/one", "personal/two", "work/one"], str(ids))
-s.stop()
-
-# ── verdict ───────────────────────────────────────────────────────────
-#
-# Without this the script printed FAIL and exited 0, so every assertion
-# above was advisory — the same "a test that cannot fail" trap the task
-# section was written to close.
-print()
-if failures:
-    print(f"FAILED ({len(failures)}):")
-    for label in failures:
-        print(f"  - {label}")
-    sys.exit(1)
-print("all checks passed")
-
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as home:
+        general()
+        skills(Path(home).resolve())
+        harness(Path(home).resolve())
+        passthrough()
+    print("all checks passed")

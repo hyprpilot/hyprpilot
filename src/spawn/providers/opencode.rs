@@ -5,34 +5,25 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 
 use crate::mcp::{MCPDefinition, McpTransport};
-use crate::resolve::profile::ResolvedProfile;
 
 use super::argv::{combined_args, flag_value, has_flag};
 use super::{
-    base_command, ensure_inline_size, mcp_leaf_pattern, mcp_transports, HarnessProjection, Resume, SpawnCommand,
+    base_command, ensure_inline_size, mcp_leaf_pattern, mcp_transports, LaunchOrigin, Projection, Resume, SpawnCommand,
 };
 
 /// Agent the generated prompt and model hang off when the profile names
 /// no `mode`.
 const DEFAULT_AGENT: &str = "hyprpilot";
 
-pub(super) fn build_opencode(
-    resolved: &ResolvedProfile,
-    system_prompt: Option<&str>,
-    mcp_defs: &[MCPDefinition],
-    provider_args: Vec<String>,
-    prompt: Option<&str>,
-    resume: Option<&Resume>,
-    harness: Option<&HarnessProjection>,
-) -> Result<SpawnCommand> {
-    let mut command = base_command(resolved);
+pub(super) fn build(launch: Projection<'_>) -> Result<SpawnCommand> {
+    let mut command = base_command(launch.resolved);
     // Headless: `opencode run [OPTIONS] <prompt>` — the one-shot
     // subcommand. opencode has no stdin prompt support, so the buffered
     // prompt is the positional `message`.
-    if prompt.is_some() {
+    if launch.prompt.is_some() {
         command.args.insert(0, "run".into());
     }
-    let detect_args = combined_args(&command.args, &provider_args);
+    let detect_args = combined_args(&command.args, &launch.provider_args);
 
     // The shared background service keeps the env of whichever client
     // started it, not this launch's. A `--server` is the captain's choice.
@@ -40,19 +31,14 @@ pub(super) fn build_opencode(
         command.args.push("--standalone".into());
     }
 
-    if let Some(harness) = harness {
-        // opencode spells it `sessionID` (camelCase) on every event —
-        // a third distinct key across the three vendors. Verified
-        // against the installed CLI.
-        if harness.structured_output && !has_flag(&detect_args, "--format", None) {
-            command.args.push("--format".into());
-            command.args.push("json".into());
-        }
+    if launch.origin == LaunchOrigin::Harness && !has_flag(&detect_args, "--format", None) {
+        command.args.push("--format".into());
+        command.args.push("json".into());
     }
 
     // Both spellings guard each other: `--session <id>` and `--continue`
     // are the same choice made two ways.
-    if let Some(resume) = resume {
+    if let Some(resume) = launch.resume {
         if !has_flag(&detect_args, "--session", Some("-s")) && !has_flag(&detect_args, "--continue", Some("-c")) {
             match resume {
                 Resume::Last => command.args.push("--continue".into()),
@@ -83,17 +69,17 @@ pub(super) fn build_opencode(
     // model and agent reach every launch as config. `run` takes both
     // flags as well, and without `--agent` it follows up its answer with
     // a second step under the default agent.
-    let agent_name = flag_value(&detect_args, "--agent", None).or_else(|| resolved.mode.clone());
+    let agent_name = flag_value(&detect_args, "--agent", None).or_else(|| launch.resolved.mode.clone());
     if !command.env.contains_key("OPENCODE_CONFIG_CONTENT") {
         let config = opencode_config(
             agent_name.as_deref(),
-            resolved.model.as_deref(),
-            resolved.effort.as_deref(),
-            system_prompt,
-            mcp_defs,
+            launch.resolved.model.as_deref(),
+            launch.resolved.effort.as_deref(),
+            launch.system_prompt,
+            launch.mcp_defs,
         )?;
         if !config.is_empty() {
-            if prompt.is_some() {
+            if launch.prompt.is_some() {
                 for (key, flag, short) in [("default_agent", "--agent", None), ("model", "--model", Some("-m"))] {
                     if let Some(value) = config.get(key).and_then(Value::as_str) {
                         if !has_flag(&detect_args, flag, short) {
@@ -108,19 +94,19 @@ pub(super) fn build_opencode(
             ensure_inline_size("OPENCODE_CONFIG_CONTENT", &content)?;
             command.env.insert("OPENCODE_CONFIG_CONTENT".into(), content);
         }
-    } else if system_prompt.is_some()
-        || resolved.model.is_some()
-        || resolved.effort.is_some()
+    } else if launch.system_prompt.is_some()
+        || launch.resolved.model.is_some()
+        || launch.resolved.effort.is_some()
         || agent_name.is_some()
-        || !mcp_defs.is_empty()
+        || !launch.mcp_defs.is_empty()
     {
         tracing::warn!(
             "cli spawn: OPENCODE_CONFIG_CONTENT already set by agent env; the profile's model, agent, system prompt, MCP servers and tool permissions are NOT projected"
         );
     }
 
-    command.args.extend(provider_args);
-    if let Some(prompt) = prompt {
+    command.args.extend(launch.provider_args);
+    if let Some(prompt) = launch.prompt {
         command.args.push(prompt.into());
     }
 
@@ -382,15 +368,16 @@ mod tests {
         ];
 
         for (resume, expected) in cases {
-            let command = crate::spawn::providers::build_command(
-                &resolved(AgentProvider::OpenCode),
-                None,
-                &[],
-                vec![],
-                None,
-                Some(&resume),
-                None,
-            )
+            let command = Projection {
+                resolved: &resolved(AgentProvider::OpenCode),
+                system_prompt: None,
+                mcp_defs: &[],
+                provider_args: vec![],
+                prompt: None,
+                resume: Some(&resume),
+                origin: LaunchOrigin::Cli,
+            }
+            .build()
             .unwrap();
 
             let at = command
@@ -407,15 +394,16 @@ mod tests {
     /// captain never chose.
     #[test]
     fn opencode_refuses_a_picker_it_cannot_open() {
-        let err = crate::spawn::providers::build_command(
-            &resolved(AgentProvider::OpenCode),
-            None,
-            &[],
-            vec![],
-            None,
-            Some(&Resume::Picker),
-            None,
-        )
+        let err = Projection {
+            resolved: &resolved(AgentProvider::OpenCode),
+            system_prompt: None,
+            mcp_defs: &[],
+            provider_args: vec![],
+            prompt: None,
+            resume: Some(&Resume::Picker),
+            origin: LaunchOrigin::Cli,
+        }
+        .build()
         .expect_err("opencode has no picker");
 
         assert!(err.to_string().contains("--resume-last"), "{err}");
@@ -501,15 +489,16 @@ mod tests {
     fn opencode_resume_rides_alongside_standalone_on_both_paths() {
         for prompt in [None, Some("go on")] {
             for resume in [Resume::Last, Resume::Session("ses_abc".into())] {
-                let command = crate::spawn::providers::build_command(
-                    &resolved(AgentProvider::OpenCode),
-                    None,
-                    &[],
-                    vec![],
+                let command = Projection {
+                    resolved: &resolved(AgentProvider::OpenCode),
+                    system_prompt: None,
+                    mcp_defs: &[],
+                    provider_args: vec![],
                     prompt,
-                    Some(&resume),
-                    None,
-                )
+                    resume: Some(&resume),
+                    origin: LaunchOrigin::Cli,
+                }
+                .build()
                 .unwrap();
                 let args = &command.args;
 
@@ -530,17 +519,16 @@ mod tests {
 
     #[test]
     fn opencode_harness_asks_run_for_json_events() {
-        let command = crate::spawn::providers::build_command(
-            &resolved(AgentProvider::OpenCode),
-            None,
-            &[],
-            vec![],
-            Some("go"),
-            None,
-            Some(&HarnessProjection {
-                structured_output: true,
-            }),
-        )
+        let command = Projection {
+            resolved: &resolved(AgentProvider::OpenCode),
+            system_prompt: None,
+            mcp_defs: &[],
+            provider_args: vec![],
+            prompt: Some("go"),
+            resume: None,
+            origin: LaunchOrigin::Harness,
+        }
+        .build()
         .unwrap();
 
         assert_eq!(command.args.first().map(String::as_str), Some("run"));

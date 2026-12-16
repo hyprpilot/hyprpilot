@@ -74,7 +74,10 @@ use tokio::sync::RwLock;
 
 use crate::config::mcp::DEFAULT_SKILLS_SERVER_NAME;
 use crate::config::ResolvedSkillEntry;
-use crate::mcp::skills::filter::{self, SkillFilter};
+#[cfg(feature = "http")]
+use crate::mcp::skills::filter;
+#[cfg(any(feature = "http", test))]
+use crate::mcp::skills::filter::SkillFilter;
 use crate::mcp::skills::prompts::{Prompt, PromptSources};
 use crate::mcp::skills::wire_files::{check_limits, read_bundle, shared_references, BundleFile};
 use crate::mcp::skills::SkillsRegistry;
@@ -365,6 +368,7 @@ impl SkillsCache {
     /// bundle file whose most specific owning skill is excluded, so no
     /// `skill://` read or directory listing reaches past the filter.
     /// Prompts are not skills and pass through.
+    #[cfg(any(feature = "http", test))]
     fn filtered(&self, filter: &SkillFilter) -> Self {
         let skills: HashMap<String, LoadedSkill> = self
             .skills
@@ -425,6 +429,7 @@ impl SkillsCache {
 /// request carries a skills filter.
 enum CacheView<'a> {
     Full(tokio::sync::RwLockReadGuard<'a, SkillsCache>),
+    #[cfg(feature = "http")]
     Filtered(SkillsCache),
 }
 
@@ -434,6 +439,7 @@ impl std::ops::Deref for CacheView<'_> {
     fn deref(&self) -> &SkillsCache {
         match self {
             Self::Full(guard) => guard,
+            #[cfg(feature = "http")]
             Self::Filtered(cache) => cache,
         }
     }
@@ -457,11 +463,6 @@ fn request_filter(context: &RequestContext<RoleServer>) -> Result<Option<SkillFi
         .and_then(|include| Ok((include, header(filter::EXCLUDE_HEADER)?)))
         .and_then(|(include, exclude)| SkillFilter::parse(include, exclude));
     parsed.map_err(|message| rmcp::ErrorData::invalid_params(message, None))
-}
-
-#[cfg(not(feature = "http"))]
-fn request_filter(_context: &RequestContext<RoleServer>) -> Result<Option<SkillFilter>, rmcp::ErrorData> {
-    Ok(None)
 }
 
 /// One declared reference path, as the cache remembers it.
@@ -535,6 +536,10 @@ impl LoadedSkill {
     /// Supporting files — everything but `SKILL.md`.
     fn supporting(&self) -> impl Iterator<Item = &BundleFile> {
         self.files.iter().filter(|f| f.rel != "SKILL.md")
+    }
+
+    fn digests(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.files.iter().map(|f| (f.rel.as_str(), f.digest.as_str()))
     }
 
     /// The SEP-2640 entry `skills/list` and `skills/get` return. Every
@@ -626,13 +631,12 @@ impl SkillsServer {
 
     /// The cache as this request may see it: filtered by the request's
     /// skills headers, or the shared cache when it carries none.
-    async fn view(&self, context: &RequestContext<RoleServer>) -> Result<CacheView<'_>, rmcp::ErrorData> {
-        let filter = request_filter(context)?;
-        let cache = self.skills_cache.read().await;
-        Ok(match filter {
-            Some(filter) => CacheView::Filtered(cache.filtered(&filter)),
-            None => CacheView::Full(cache),
-        })
+    async fn view(&self, _context: &RequestContext<RoleServer>) -> Result<CacheView<'_>, rmcp::ErrorData> {
+        #[cfg(feature = "http")]
+        if let Some(filter) = request_filter(_context)? {
+            return Ok(CacheView::Filtered(self.skills_cache.read().await.filtered(&filter)));
+        }
+        Ok(CacheView::Full(self.skills_cache.read().await))
     }
 
     /// Server instructions — the one place a client learns the whole
@@ -899,9 +903,6 @@ struct CatalogueDelta {
 
 impl CatalogueDelta {
     fn between(before: &SkillsCache, after: &SkillsCache) -> Self {
-        let digests = |skill: &LoadedSkill| -> Vec<(String, String)> {
-            skill.files.iter().map(|f| (f.rel.clone(), f.digest.clone())).collect()
-        };
         let updated: Vec<String> = after
             .order
             .iter()
@@ -919,7 +920,7 @@ impl CatalogueDelta {
                             || old.title != new.title
                             || old.description != new.description
                             || old.refs != new.refs
-                            || digests(old) != digests(new)
+                            || old.digests().ne(new.digests())
                     }
                     _ => false,
                 }
@@ -3083,10 +3084,7 @@ metadata:
         assert_eq!(entry["resources"][0]["uri"], "skill://acme/refunds/SKILL.md");
         assert_eq!(entry["resources"][1]["uri"], "skill://acme/refunds/scripts/x.py");
         assert_eq!(entry["resources"][1]["size"], 1);
-        assert_eq!(
-            entry["resources"][1]["digest"],
-            crate::mcp::skills::wire_files::digest(b"x")
-        );
+        assert_eq!(entry["resources"][1]["digest"], rmcp::model::sha256_digest(b"x"));
         assert!(entry.get("digest").is_none(), "no digest outside `resources`");
     }
 
@@ -3788,7 +3786,7 @@ mod sep_tests {
             let text = contents["text"].as_str().expect("text content");
             assert_eq!(text.len() as u64, listed["size"].as_u64().unwrap());
             assert_eq!(
-                crate::mcp::skills::wire_files::digest(text.as_bytes()),
+                rmcp::model::sha256_digest(text.as_bytes()),
                 listed["digest"].as_str().unwrap()
             );
         }
@@ -3901,10 +3899,7 @@ mod sep_tests {
         assert_eq!(alpha["uri"], "skill://alpha/references/scm/style.md");
         assert_eq!(beta["uri"], "skill://beta/references/scm/style.md");
         assert_eq!(alpha["digest"], beta["digest"]);
-        assert_eq!(
-            alpha["digest"],
-            crate::mcp::skills::wire_files::digest(b"shared style\n")
-        );
+        assert_eq!(alpha["digest"], rmcp::model::sha256_digest(b"shared style\n"));
 
         assert_eq!(replies[1]["result"]["contents"][0]["text"], "shared style\n");
         assert_eq!(
@@ -3957,7 +3952,7 @@ mod sep_tests {
         };
         let copy = (
             "skill://team/review/references/x.md".to_string(),
-            crate::mcp::skills::wire_files::digest(b"x\n"),
+            rmcp::model::sha256_digest(b"x\n"),
         );
         assert!(resources("skill://team/review/SKILL.md").contains(&copy));
         assert!(

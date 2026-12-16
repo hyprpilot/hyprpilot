@@ -15,6 +15,7 @@
 //! serve before injecting it.
 
 /// Per-request slug filter the HTTP transport reads from request headers.
+#[cfg(any(feature = "http", test))]
 pub mod filter;
 mod loader;
 pub(crate) use loader::split_frontmatter;

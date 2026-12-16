@@ -94,12 +94,7 @@ pub(crate) struct Prepared {
 /// executing it. The single path both front ends share, so prompt-source
 /// priority, the `-- <args>` escape hatch, and cwd precedence cannot
 /// fork between the CLI and the MCP harness.
-pub(crate) fn prepare(
-    cfg: &Config,
-    request: SpawnRequest,
-    origin: LaunchOrigin,
-    harness: Option<&providers::HarnessProjection>,
-) -> Result<Prepared> {
+pub(crate) fn prepare(cfg: &Config, request: SpawnRequest, origin: LaunchOrigin) -> Result<Prepared> {
     let SpawnRequest {
         profile_id,
         prompt,
@@ -149,9 +144,7 @@ pub(crate) fn prepare(
     // leaves unset inherits the profile's own. `ResolvedProfile` above
     // never reads `mcp`, so mutating it here cannot desync the two.
     if let Some(overlay) = mcp_overlay {
-        let mut base = profile.mcp.take().unwrap_or_default();
-        base.merge(overlay);
-        profile.mcp = Some(base);
+        profile.mcp.get_or_insert_default().merge(overlay);
     }
 
     let capabilities = resolved.agent.provider.capabilities();
@@ -170,12 +163,8 @@ pub(crate) fn prepare(
         }
     }
     if !capabilities.holds_harness {
-        let no_harness: crate::config::McpConfig =
-            serde_json::from_value(serde_json::json!({ "harness": { "enabled": false } }))
-                .expect("a literal [mcp.harness] block parses");
-        let mut base = profile.mcp.take().unwrap_or_default();
-        base.merge(no_harness);
-        profile.mcp = Some(base);
+        let mcp = profile.mcp.get_or_insert_default();
+        mcp.harness.get_or_insert_default().enabled = Some(false);
     }
 
     resolved.agent.cwd = resolve_launch_cwd(cwd, resolved.agent.cwd.take());
@@ -255,15 +244,16 @@ pub(crate) fn prepare(
     let model = resolved.model.clone();
     let effort = resolved.effort.clone();
     let mode = resolved.mode.clone();
-    let mut command = providers::build_command(
-        &resolved,
-        system_prompt.as_deref(),
-        &mcp_defs,
+    let mut command = providers::Projection {
+        resolved: &resolved,
+        system_prompt: system_prompt.as_deref(),
+        mcp_defs: &mcp_defs,
         provider_args,
-        prompt.as_deref(),
-        resume.as_ref(),
-        harness,
-    )?;
+        prompt: prompt.as_deref(),
+        resume: resume.as_ref(),
+        origin,
+    }
+    .build()?;
     // Stamped here rather than by the caller so the depth the vendor
     // reports and the depth that gated its catalogue above are the same
     // number. The sidecar the vendor spawns inherits it.
@@ -283,7 +273,7 @@ pub(crate) fn prepare(
 }
 
 pub(crate) fn launch_profile(cfg: Config, request: SpawnRequest) -> Result<ExitCode> {
-    let Prepared { command, .. } = prepare(&cfg, request, LaunchOrigin::Cli, None)?;
+    let Prepared { command, .. } = prepare(&cfg, request, LaunchOrigin::Cli)?;
 
     if cfg
         .multiplexer
@@ -602,7 +592,6 @@ mod tests {
                 config: Default::default(),
             },
             LaunchOrigin::Harness,
-            None,
         )
         .expect("the fixture prepares")
     }
@@ -629,7 +618,6 @@ mod tests {
                 config: Default::default(),
             },
             LaunchOrigin::Harness,
-            None,
         )
         .expect_err("a headless picker has no terminal to answer it");
 
@@ -684,7 +672,6 @@ mod tests {
                 config: config.clone(),
             },
             LaunchOrigin::Harness,
-            None,
         )
         .expect("the fixture prepares");
         let config_path = prepared
@@ -726,6 +713,17 @@ mod tests {
                 "the vendor must inherit the depth its catalogue was gated on"
             );
         }
+    }
+
+    #[test]
+    fn harness_origin_requests_a_stream_for_the_session_reader() {
+        let command = prepared(&cfg_with_harness_on_every_profile(), 0, None).command;
+        assert_eq!(command.stdin_prompt.as_deref(), Some("hi"));
+        assert!(command.args.iter().any(|arg| arg == "--verbose"));
+        assert!(command
+            .args
+            .windows(2)
+            .any(|args| args == ["--output-format", "stream-json"]));
     }
 
     /// The lead keeps its harness; the delegate it launches does not.

@@ -1,6 +1,6 @@
 //! Per-vendor native-flag projection + `exec` handoff.
 //!
-//! `build_command` resolves a [`SpawnCommand`] — program, argv, env,
+//! `Projection::build` resolves a [`SpawnCommand`] — program, argv, env,
 //! cwd — from the [`ResolvedProfile`] by dispatching on the agent
 //! provider, then `exec`/spawn hands the process off to the vendor
 //! CLI. The heavy per-vendor projection lives in the sibling modules:
@@ -30,6 +30,7 @@ use std::process::{ExitCode, Stdio};
 
 use anyhow::{bail, Context, Result};
 
+use super::LaunchOrigin;
 use crate::config::AgentProvider;
 use crate::mcp::{project_transport, MCPDefinition, McpTransport};
 use crate::resolve::profile::ResolvedProfile;
@@ -43,17 +44,6 @@ mod opencode;
 pub(crate) mod temp;
 
 const INLINE_CONFIG_LIMIT: usize = 256 * 1024;
-
-/// Harness-only projection knobs. `None` for CLI launches, which keep
-/// the vendor's human-readable output — a captain running
-/// `hyprpilot x -p "…"` wants prose, not an NDJSON event stream.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HarnessProjection {
-    /// Emit the vendor's structured JSON event stream. Load-bearing for
-    /// the harness: turn boundaries, usage, and the vendor session id
-    /// all arrive only through it.
-    pub structured_output: bool,
-}
 
 /// What a launch resumes. `None` starts a fresh conversation.
 ///
@@ -111,61 +101,25 @@ impl SpawnCommand {
     }
 }
 
-pub(crate) fn build_command(
-    resolved: &ResolvedProfile,
-    system_prompt: Option<&str>,
-    mcp_defs: &[MCPDefinition],
-    provider_args: Vec<String>,
-    prompt: Option<&str>,
-    resume: Option<&Resume>,
-    harness: Option<&HarnessProjection>,
-) -> Result<SpawnCommand> {
-    match resolved.agent.provider {
-        AgentProvider::ClaudeCode => claude::build_claude(
-            resolved,
-            system_prompt,
-            mcp_defs,
-            provider_args,
-            prompt,
-            resume,
-            harness,
-        ),
-        AgentProvider::Codex => codex::build_codex(
-            resolved,
-            system_prompt,
-            mcp_defs,
-            provider_args,
-            prompt,
-            resume,
-            harness,
-        ),
-        AgentProvider::OpenCode => opencode::build_opencode(
-            resolved,
-            system_prompt,
-            mcp_defs,
-            provider_args,
-            prompt,
-            resume,
-            harness,
-        ),
-        AgentProvider::Amp => amp::build_amp(
-            resolved,
-            system_prompt,
-            mcp_defs,
-            provider_args,
-            prompt,
-            resume,
-            harness,
-        ),
-        AgentProvider::Antigravity => antigravity::build_antigravity(
-            resolved,
-            system_prompt,
-            mcp_defs,
-            provider_args,
-            prompt,
-            resume,
-            harness,
-        ),
+pub(super) struct Projection<'a> {
+    pub(super) resolved: &'a ResolvedProfile,
+    pub(super) system_prompt: Option<&'a str>,
+    pub(super) mcp_defs: &'a [MCPDefinition],
+    pub(super) provider_args: Vec<String>,
+    pub(super) prompt: Option<&'a str>,
+    pub(super) resume: Option<&'a Resume>,
+    pub(super) origin: LaunchOrigin,
+}
+
+impl Projection<'_> {
+    pub(super) fn build(self) -> Result<SpawnCommand> {
+        match self.resolved.agent.provider {
+            AgentProvider::ClaudeCode => claude::build(self),
+            AgentProvider::Codex => codex::build(self),
+            AgentProvider::OpenCode => opencode::build(self),
+            AgentProvider::Amp => amp::build(self),
+            AgentProvider::Antigravity => antigravity::build(self),
+        }
     }
 }
 
@@ -192,10 +146,6 @@ pub(crate) fn known_modes(provider: AgentProvider) -> Vec<&'static str> {
     }
 }
 
-/// Test shim for the CLI-shaped call — `build_command` with no harness
-/// projection. Keeps the vendor projection tests asserting what they
-/// actually care about (argv shape) instead of restating `None` for a
-/// knob none of them exercise.
 #[cfg(test)]
 pub(crate) fn build_command_cli(
     resolved: &ResolvedProfile,
@@ -204,7 +154,16 @@ pub(crate) fn build_command_cli(
     provider_args: Vec<String>,
     prompt: Option<&str>,
 ) -> Result<SpawnCommand> {
-    build_command(resolved, system_prompt, mcp_defs, provider_args, prompt, None, None)
+    Projection {
+        resolved,
+        system_prompt,
+        mcp_defs,
+        provider_args,
+        prompt,
+        resume: None,
+        origin: LaunchOrigin::Cli,
+    }
+    .build()
 }
 
 pub(crate) fn exec(command: SpawnCommand) -> Result<ExitCode> {
@@ -497,7 +456,7 @@ pub(crate) mod fixtures {
     }
 
     /// `resolved.agent.args` already carries the resolve-time
-    /// profile `args` REPLACE merge by the time `build_command`
+    /// profile `args` REPLACE merge by the time `Projection::build`
     /// runs — that merge happens in
     /// `profile::ResolvedProfile::from_profile_explicit`,
     /// not here (pinned separately by
@@ -706,7 +665,7 @@ mod tests {
             "${HYPRPILOT_TEST_OVERRIDE_OVERLAID_VAR}".into(),
         );
 
-        let command = build_command(&resolved, None, &[], vec![], None, None, None).unwrap();
+        let command = build_command_cli(&resolved, None, &[], vec![], None).unwrap();
 
         assert_eq!(
             command.env.get("OVERRIDE_OVERLAID").map(String::as_str),
