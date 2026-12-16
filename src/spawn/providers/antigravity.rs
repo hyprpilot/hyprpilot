@@ -19,11 +19,10 @@ use anyhow::{bail, Result};
 use serde_json::{json, Map, Value};
 
 use crate::mcp::{MCPDefinition, McpTransport};
-use crate::resolve::profile::ResolvedProfile;
 
 use super::argv::{combined_args, has_flag};
 use super::{
-    base_command, is_exact_tool_name, mcp_leaf_pattern, mcp_transports, HarnessProjection, Resume, SpawnCommand,
+    base_command, is_exact_tool_name, mcp_leaf_pattern, mcp_transports, LaunchOrigin, Projection, Resume, SpawnCommand,
 };
 
 const MODES: [&str; 3] = ["accept-edits", "auto", "plan"];
@@ -70,26 +69,18 @@ pub(super) fn known_modes() -> Vec<&'static str> {
     MODES.to_vec()
 }
 
-pub(super) fn build_antigravity(
-    resolved: &ResolvedProfile,
-    system_prompt: Option<&str>,
-    mcp_defs: &[MCPDefinition],
-    provider_args: Vec<String>,
-    prompt: Option<&str>,
-    resume: Option<&Resume>,
-    harness: Option<&HarnessProjection>,
-) -> Result<SpawnCommand> {
+pub(super) fn build(launch: Projection<'_>) -> Result<SpawnCommand> {
     // `spawn::prepare` refuses a prompt and a harness launch for every
     // provider that is not `driven`; this builder only ever sees neither.
-    debug_assert!(prompt.is_none() && harness.is_none());
-    let mut command = base_command(resolved);
-    let detect_args = combined_args(&command.args, &provider_args);
+    debug_assert!(launch.prompt.is_none() && launch.origin == LaunchOrigin::Cli);
+    let mut command = base_command(launch.resolved);
+    let detect_args = combined_args(&command.args, &launch.provider_args);
     refuse_programmatic(&detect_args)?;
 
     let resume_passed = has_flag(&detect_args, "--continue", Some("-c"))
         || has_flag(&detect_args, "--conversation", None)
         || has_flag(&detect_args, "--resume", Some("-r"));
-    match resume {
+    match launch.resume {
         Some(Resume::Picker) => bail!(
             "agy has no session picker flag: use `/resume` inside agy, resume the most recent with \
              `--resume-last`, or name one with `--resume=<conversation-id>`"
@@ -104,9 +95,9 @@ pub(super) fn build_antigravity(
     }
 
     for (flag, value) in [
-        ("--model", resolved.model.as_deref()),
-        ("--effort", resolved.effort.as_deref()),
-        ("--mode", resolved.mode.as_deref()),
+        ("--model", launch.resolved.model.as_deref()),
+        ("--effort", launch.resolved.effort.as_deref()),
+        ("--mode", launch.resolved.mode.as_deref()),
     ] {
         if let Some(value) = value {
             if !has_flag(&detect_args, flag, None) {
@@ -116,9 +107,9 @@ pub(super) fn build_antigravity(
         }
     }
 
-    let servers = mcp_servers(mcp_defs);
+    let servers = mcp_servers(launch.mcp_defs);
     let mut files: Vec<(&str, String)> = Vec::new();
-    if let Some(prompt) = system_prompt.filter(|prompt| !prompt.is_empty()) {
+    if let Some(prompt) = launch.system_prompt.filter(|prompt| !prompt.is_empty()) {
         files.push(("AGENTS.md", prompt.to_string()));
     }
     if !servers.is_empty() {
@@ -137,7 +128,7 @@ pub(super) fn build_antigravity(
         command.temp_config = Some(workspace);
     }
 
-    let allow = approval_rules(mcp_defs);
+    let allow = approval_rules(launch.mcp_defs);
     if !allow.is_empty() {
         if has_flag(&detect_args, "--settings", None) {
             tracing::warn!("cli spawn: a hand-passed --settings replaces the generated agy MCP allow rules");
@@ -149,7 +140,7 @@ pub(super) fn build_antigravity(
         }
     }
 
-    command.args.extend(provider_args);
+    command.args.extend(launch.provider_args);
 
     Ok(command)
 }
@@ -288,7 +279,7 @@ fn approval_rules(defs: &[MCPDefinition]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::config::AgentProvider;
-    use crate::spawn::providers::build_command;
+    use crate::resolve::profile::ResolvedProfile;
     use crate::spawn::providers::fixtures::*;
 
     fn agy_command(
@@ -298,7 +289,16 @@ mod tests {
         provider_args: Vec<String>,
         resume: Option<&Resume>,
     ) -> Result<SpawnCommand> {
-        build_command(resolved, system_prompt, mcp_defs, provider_args, None, resume, None)
+        Projection {
+            resolved,
+            system_prompt,
+            mcp_defs,
+            provider_args,
+            prompt: None,
+            resume,
+            origin: LaunchOrigin::Cli,
+        }
+        .build()
     }
 
     #[test]
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn a_forwarded_prompt_flag_is_refused() {
         let resolved = resolved(AgentProvider::Antigravity);
-        let err = build_command(&resolved, None, &[], vec!["-p".into(), "go".into()], None, None, None).unwrap_err();
+        let err = agy_command(&resolved, None, &[], vec!["-p".into(), "go".into()], None).unwrap_err();
         assert!(err.to_string().contains("interactively only"), "{err}");
     }
 

@@ -5,12 +5,11 @@ use std::collections::BTreeSet;
 use anyhow::{bail, Result};
 
 use crate::mcp::{MCPDefinition, McpTransport};
-use crate::resolve::profile::ResolvedProfile;
 
 use super::argv::{combined_args, has_config_override, has_flag};
 use super::{
-    base_command, ensure_inline_size, is_exact_tool_name, mcp_leaf_pattern, mcp_transports, HarnessProjection, Resume,
-    SpawnCommand,
+    base_command, ensure_inline_size, is_exact_tool_name, mcp_leaf_pattern, mcp_transports, LaunchOrigin, Projection,
+    Resume, SpawnCommand,
 };
 
 const CODEX_APPROVAL_POLICIES: &[&str] = &["untrusted", "on-request", "never", "on-failure"];
@@ -24,16 +23,8 @@ pub(super) fn known_modes() -> Vec<&'static str> {
         .collect()
 }
 
-pub(super) fn build_codex(
-    resolved: &ResolvedProfile,
-    system_prompt: Option<&str>,
-    mcp_defs: &[MCPDefinition],
-    provider_args: Vec<String>,
-    prompt: Option<&str>,
-    resume: Option<&Resume>,
-    harness: Option<&HarnessProjection>,
-) -> Result<SpawnCommand> {
-    let mut command = base_command(resolved);
+pub(super) fn build(launch: Projection<'_>) -> Result<SpawnCommand> {
+    let mut command = base_command(launch.resolved);
     // Headless: `codex exec [OPTIONS]` reading the prompt from STDIN —
     // the non-interactive subcommand. `exec` is prepended before every
     // generated `-c` / `--model` / `--cd` / `-s` option (all valid
@@ -42,19 +33,14 @@ pub(super) fn build_codex(
     // codex and writes the prompt to a fresh pipe, then closes it (EOF),
     // so `codex exec` reads it without the non-TTY hang that an inherited
     // already-at-EOF fd0 or an open-but-idle pipe would cause.
-    let headless = prompt.is_some();
+    let headless = launch.prompt.is_some();
     if headless {
         command.args.insert(0, "exec".into());
     }
-    let detect_args = combined_args(&command.args, &provider_args);
+    let detect_args = combined_args(&command.args, &launch.provider_args);
 
-    if let Some(harness) = harness {
-        // Codex names it `thread_id` on the `thread.started` event, not
-        // `session_id` — the harness parses that key back out. Verified
-        // against the installed CLI.
-        if harness.structured_output && !has_flag(&detect_args, "--json", None) {
-            command.args.push("--json".into());
-        }
+    if launch.origin == LaunchOrigin::Harness && !has_flag(&detect_args, "--json", None) {
+        command.args.push("--json".into());
     }
 
     if let Some(cwd) = command.cwd.as_ref() {
@@ -63,13 +49,13 @@ pub(super) fn build_codex(
             command.args.push(cwd.display().to_string());
         }
     }
-    if let Some(model) = resolved.model.as_deref() {
+    if let Some(model) = launch.resolved.model.as_deref() {
         if !has_flag(&detect_args, "--model", Some("-m")) {
             command.args.push("--model".into());
             command.args.push(model.into());
         }
     }
-    if let Some(effort) = resolved.effort.as_deref() {
+    if let Some(effort) = launch.resolved.effort.as_deref() {
         push_codex_config_if_absent(
             &mut command.args,
             &detect_args,
@@ -77,25 +63,25 @@ pub(super) fn build_codex(
             toml_string(effort),
         );
     }
-    if let Some(mode) = resolved.mode.as_deref() {
+    if let Some(mode) = launch.resolved.mode.as_deref() {
         push_codex_mode_if_absent(&mut command.args, &detect_args, mode, headless)?;
     }
-    if let Some(prompt) = system_prompt {
+    if let Some(prompt) = launch.system_prompt {
         if !prompt.is_empty() {
             ensure_inline_size("codex -c instructions", prompt)?;
             push_codex_config_if_absent(&mut command.args, &detect_args, "instructions", toml_string(prompt));
         }
     }
-    for (key, value) in codex_mcp_config_entries(mcp_defs) {
+    for (key, value) in codex_mcp_config_entries(launch.mcp_defs) {
         push_codex_config_if_absent(&mut command.args, &detect_args, &key, value);
     }
-    for (key, value) in codex_mcp_tool_policy_entries(mcp_defs) {
+    for (key, value) in codex_mcp_tool_policy_entries(launch.mcp_defs) {
         push_codex_config_if_absent(&mut command.args, &detect_args, &key, value);
     }
 
     // `exec resume` does not accept parent options such as `--profile`,
     // `--cd` or `--sandbox`. Keep launch settings on the parent command.
-    if let Some(resume) = resume {
+    if let Some(resume) = launch.resume {
         if !has_flag(&detect_args, "resume", None) {
             command.args.push("resume".into());
             match resume {
@@ -105,10 +91,10 @@ pub(super) fn build_codex(
             }
         }
     }
-    command.args.extend(provider_args);
+    command.args.extend(launch.provider_args);
     // Deliver the headless prompt on stdin (see the `exec` comment
     // above) — never as a positional.
-    command.stdin_prompt = prompt.map(str::to_string);
+    command.stdin_prompt = launch.prompt.map(str::to_string);
 
     Ok(command)
 }
@@ -471,30 +457,29 @@ mod tests {
         let mut resolved = resolved_with_cwd(AgentProvider::Codex, "/workspace/project");
         resolved.agent.args = vec!["--profile".into(), "delegate".into(), "--approve-for-me".into()];
         resolved.mode = Some("workspace-write".into());
-        let harness = HarnessProjection {
-            structured_output: true,
-        };
-        let initial = build_codex(
-            &resolved,
-            Some("be terse"),
-            &[mcp_def()],
-            vec![],
-            Some("first turn"),
-            None,
-            Some(&harness),
-        )
+        let initial = Projection {
+            resolved: &resolved,
+            system_prompt: Some("be terse"),
+            mcp_defs: &[mcp_def()],
+            provider_args: vec![],
+            prompt: Some("first turn"),
+            resume: None,
+            origin: LaunchOrigin::Harness,
+        }
+        .build()
         .unwrap();
 
         for resume in [Resume::Last, Resume::Session("abc123".into())] {
-            let resumed = build_codex(
-                &resolved,
-                Some("be terse"),
-                &[mcp_def()],
-                vec![],
-                Some("next turn"),
-                Some(&resume),
-                Some(&harness),
-            )
+            let resumed = Projection {
+                resolved: &resolved,
+                system_prompt: Some("be terse"),
+                mcp_defs: &[mcp_def()],
+                provider_args: vec![],
+                prompt: Some("next turn"),
+                resume: Some(&resume),
+                origin: LaunchOrigin::Harness,
+            }
+            .build()
             .unwrap();
             let mut expected = initial.args.clone();
             expected.extend([
@@ -522,15 +507,16 @@ mod tests {
             "instructions=\"custom\"".into(),
             "--all".into(),
         ];
-        let command = build_codex(
-            &resolved_with_cwd(AgentProvider::Codex, "/workspace/project"),
-            Some("generated"),
-            &[],
-            overrides.clone(),
-            Some("next turn"),
-            Some(&Resume::Session("abc123".into())),
-            None,
-        )
+        let command = Projection {
+            resolved: &resolved_with_cwd(AgentProvider::Codex, "/workspace/project"),
+            system_prompt: Some("generated"),
+            mcp_defs: &[],
+            provider_args: overrides.clone(),
+            prompt: Some("next turn"),
+            resume: Some(&Resume::Session("abc123".into())),
+            origin: LaunchOrigin::Cli,
+        }
+        .build()
         .unwrap();
         let at = command.args.iter().position(|arg| arg == "resume").unwrap();
 
@@ -560,15 +546,16 @@ mod tests {
         ];
 
         for (prompt, resume, expected) in cases {
-            let command = crate::spawn::providers::build_command(
-                &resolved_with_mode(AgentProvider::Codex, None),
-                None,
-                &[],
-                vec![],
+            let command = Projection {
+                resolved: &resolved_with_mode(AgentProvider::Codex, None),
+                system_prompt: None,
+                mcp_defs: &[],
+                provider_args: vec![],
                 prompt,
-                Some(&resume),
-                None,
-            )
+                resume: Some(&resume),
+                origin: LaunchOrigin::Cli,
+            }
+            .build()
             .unwrap();
 
             assert!(command.args.ends_with(&expected), "{resume:?} prompt={prompt:?}");
@@ -579,15 +566,16 @@ mod tests {
     #[test]
     fn codex_native_resume_suppresses_generated_selector() {
         let native = vec!["resume".into(), "native-session".into(), "--all".into()];
-        let command = build_codex(
-            &resolved_with_cwd(AgentProvider::Codex, "/workspace/project"),
-            None,
-            &[],
-            native.clone(),
-            Some("next turn"),
-            Some(&Resume::Last),
-            None,
-        )
+        let command = Projection {
+            resolved: &resolved_with_cwd(AgentProvider::Codex, "/workspace/project"),
+            system_prompt: None,
+            mcp_defs: &[],
+            provider_args: native.clone(),
+            prompt: Some("next turn"),
+            resume: Some(&Resume::Last),
+            origin: LaunchOrigin::Cli,
+        }
+        .build()
         .unwrap();
 
         assert!(command.args.ends_with(&native));

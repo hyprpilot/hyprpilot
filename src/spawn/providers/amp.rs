@@ -9,32 +9,23 @@
 use anyhow::Result;
 
 use crate::mcp::{expanded_raw, MCPDefinition};
-use crate::resolve::profile::ResolvedProfile;
 
 use super::argv::{combined_args, has_flag};
-use super::{base_command, mcp_transports, HarnessProjection, Resume, SpawnCommand};
+use super::{base_command, mcp_transports, LaunchOrigin, Projection, Resume, SpawnCommand};
 
-pub(super) fn build_amp(
-    resolved: &ResolvedProfile,
-    system_prompt: Option<&str>,
-    mcp_defs: &[MCPDefinition],
-    provider_args: Vec<String>,
-    prompt: Option<&str>,
-    resume: Option<&Resume>,
-    harness: Option<&HarnessProjection>,
-) -> Result<SpawnCommand> {
-    let mut command = base_command(resolved);
-    let detect_args = combined_args(&command.args, &provider_args);
+pub(super) fn build(launch: Projection<'_>) -> Result<SpawnCommand> {
+    let mut command = base_command(launch.resolved);
+    let detect_args = combined_args(&command.args, &launch.provider_args);
 
     // `-x` takes an OPTIONAL message, so a positional prompt after it
     // would be ambiguous with whatever flag follows; with no message it
     // reads the prompt from stdin.
-    if prompt.is_some() && !has_flag(&detect_args, "--execute", Some("-x")) {
+    if launch.prompt.is_some() && !has_flag(&detect_args, "--execute", Some("-x")) {
         command.args.push("--execute".into());
     }
 
-    if let Some(harness) = harness {
-        if harness.structured_output && !has_flag(&detect_args, "--stream-json", None) {
+    if launch.origin == LaunchOrigin::Harness {
+        if !has_flag(&detect_args, "--stream-json", None) {
             command.args.push("--stream-json".into());
         }
         // An executed thread is archived when the turn ends, and an
@@ -47,7 +38,7 @@ pub(super) fn build_amp(
 
     // Resuming is the `threads continue` subcommand; the global flags
     // generated below are accepted after it.
-    if let Some(resume) = resume {
+    if let Some(resume) = launch.resume {
         if !has_flag(&detect_args, "threads", None) && !has_flag(&detect_args, "last", None) {
             let target = match resume {
                 Resume::Picker => None,
@@ -63,29 +54,29 @@ pub(super) fn build_amp(
         }
     }
 
-    if let Some(mode) = resolved.mode.as_deref() {
+    if let Some(mode) = launch.resolved.mode.as_deref() {
         if !has_flag(&detect_args, "--mode", Some("-m")) {
             command.args.push("--mode".into());
             command.args.push(mode.into());
         }
     }
-    if let Some(model) = resolved.model.as_deref() {
+    if let Some(model) = launch.resolved.model.as_deref() {
         tracing::warn!(
             model,
             "cli spawn: amp picks its model through the mode; ignoring model (set `mode` instead)"
         );
     }
-    if let Some(effort) = resolved.effort.as_deref() {
+    if let Some(effort) = launch.resolved.effort.as_deref() {
         tracing::warn!(effort, "cli spawn: amp has no effort setting; ignoring effort");
     }
-    if system_prompt.is_some_and(|prompt| !prompt.is_empty()) {
+    if launch.system_prompt.is_some_and(|prompt| !prompt.is_empty()) {
         tracing::warn!(
             "cli spawn: amp takes no system prompt on its command line; ignoring system_prompt (amp reads AGENTS.md instead)"
         );
     }
 
     if !has_flag(&detect_args, "--mcp-config", None) {
-        if let Some(config) = amp_mcp_config(mcp_defs)? {
+        if let Some(config) = amp_mcp_config(launch.mcp_defs)? {
             // By PATH, like claude: the JSON carries expanded header
             // secrets and argv is world-readable.
             let temp_config = super::temp::write_launch_temp_config("amp --mcp-config", &config)?;
@@ -94,15 +85,15 @@ pub(super) fn build_amp(
             command.temp_config = Some(temp_config);
         }
     }
-    for def in mcp_defs.iter().filter(|def| restricts_tools(def)) {
+    for def in launch.mcp_defs.iter().filter(|def| restricts_tools(def)) {
         tracing::warn!(
             name = %def.name,
             "cli spawn: amp has no command-line tool policy; ignoring includeTools / excludeTools / autoRejectTools (use `amp.tools.disable` in the settings file)"
         );
     }
 
-    command.args.extend(provider_args);
-    command.stdin_prompt = prompt.map(str::to_string);
+    command.args.extend(launch.provider_args);
+    command.stdin_prompt = launch.prompt.map(str::to_string);
 
     Ok(command)
 }
@@ -132,7 +123,7 @@ fn restricts_tools(def: &MCPDefinition) -> bool {
 mod tests {
     use super::*;
     use crate::config::AgentProvider;
-    use crate::spawn::providers::build_command;
+    use crate::resolve::profile::ResolvedProfile;
     use crate::spawn::providers::fixtures::*;
 
     fn amp_command(
@@ -141,14 +132,31 @@ mod tests {
         provider_args: Vec<String>,
         prompt: Option<&str>,
         resume: Option<&Resume>,
-        harness: Option<&HarnessProjection>,
+        origin: LaunchOrigin,
     ) -> SpawnCommand {
-        build_command(resolved, None, mcp_defs, provider_args, prompt, resume, harness).unwrap()
+        Projection {
+            resolved,
+            system_prompt: None,
+            mcp_defs,
+            provider_args,
+            prompt,
+            resume,
+            origin,
+        }
+        .build()
+        .unwrap()
     }
 
     #[test]
     fn amp_projects_mode_and_nothing_else_it_cannot_honour() {
-        let command = amp_command(&resolved(AgentProvider::Amp), &[], vec![], None, None, None);
+        let command = amp_command(
+            &resolved(AgentProvider::Amp),
+            &[],
+            vec![],
+            None,
+            None,
+            LaunchOrigin::Cli,
+        );
 
         assert_eq!(command.args, ["--mode", "plan"]);
         assert!(command.stdin_prompt.is_none());
@@ -162,7 +170,7 @@ mod tests {
             vec!["-m".into(), "high".into()],
             None,
             None,
-            None,
+            LaunchOrigin::Cli,
         );
 
         assert_eq!(command.args, ["-m", "high"]);
@@ -179,7 +187,7 @@ mod tests {
             vec![],
             Some("fix the test"),
             None,
-            None,
+            LaunchOrigin::Cli,
         );
 
         assert_eq!(command.args, ["--execute"]);
@@ -194,9 +202,7 @@ mod tests {
             vec![],
             Some("go"),
             Some(&Resume::Session("T-123".into())),
-            Some(&HarnessProjection {
-                structured_output: true,
-            }),
+            LaunchOrigin::Harness,
         );
 
         assert_eq!(
@@ -227,7 +233,7 @@ mod tests {
                 vec![],
                 None,
                 Some(&resume),
-                None,
+                LaunchOrigin::Cli,
             );
 
             assert_eq!(command.args, expected, "{resume:?}");
@@ -242,7 +248,7 @@ mod tests {
             vec!["last".into()],
             None,
             Some(&Resume::Picker),
-            None,
+            LaunchOrigin::Cli,
         );
 
         assert_eq!(command.args, ["last"]);
@@ -258,7 +264,7 @@ mod tests {
             vec![],
             None,
             None,
-            None,
+            LaunchOrigin::Cli,
         );
         std::env::remove_var("NVIM_GITHUB");
 
@@ -292,7 +298,7 @@ mod tests {
             vec!["--mcp-config".into(), "/mine.json".into()],
             None,
             None,
-            None,
+            LaunchOrigin::Cli,
         );
 
         assert_eq!(command.args, ["--mcp-config", "/mine.json"]);

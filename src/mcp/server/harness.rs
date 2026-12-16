@@ -19,7 +19,6 @@ use serde_json::{json, Value};
 
 use super::sessions::{Session, SessionStatus, SessionTable, TurnOutcome};
 use super::ConfigSource;
-use crate::spawn::providers::HarnessProjection;
 use crate::spawn::{LaunchOrigin, SpawnRequest};
 
 /// Env stamp bounding recursive spawning. A spawned agent gets
@@ -416,9 +415,6 @@ impl Harness {
         // leave a hidden profile reachable by anyone holding its id.
         self.check_delegable(&cfg, &args.profile)?;
 
-        let projection = HarnessProjection {
-            structured_output: true,
-        };
         let request = SpawnRequest {
             profile_id: Some(args.profile.clone()),
             prompt: Some(args.prompt.clone()),
@@ -440,7 +436,7 @@ impl Harness {
                 .map(|target| crate::spawn::providers::Resume::Session(target.resume_token.clone())),
         };
 
-        let prepared = crate::spawn::prepare(&cfg, request, LaunchOrigin::Harness, Some(&projection))
+        let prepared = crate::spawn::prepare(&cfg, request, LaunchOrigin::Harness)
             .map_err(|err| format!("could not resolve profile `{}`: {err:#}", args.profile))?;
 
         let provenance = super::sessions::Provenance {
