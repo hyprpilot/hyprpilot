@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.12.0](https://github.com/hyprpilot/hyprpilot/compare/v4.11.0...v4.12.0) (2026-12-16)
+
+
+### Features
+
+* update dependencies and cleanup ([#303](https://github.com/hyprpilot/hyprpilot/issues/303)) ([7c06884](https://github.com/hyprpilot/hyprpilot/commit/7c06884acdaa70eff7c92d48b432cdd4ad16be31))
+
 ## [4.11.0](https://github.com/hyprpilot/hyprpilot/compare/v4.10.0...v4.11.0) (2026-11-30)
 
 
